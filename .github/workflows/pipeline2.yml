@@ -1,0 +1,45 @@
+name: Подтверждение по официальным сайтам
+# Запускается после «Дособора логотипов» (та же очередь): подтверждение логотипов с официальных сайтов, строгая проверка, финальный цвет, сегмент, сводка
+on:
+  workflow_dispatch:
+    inputs:
+      dry:
+        description: "1 — пробно, без записи"
+        default: "0"
+concurrency:
+  group: collect-sites
+  cancel-in-progress: false
+env:
+  SUPABASE_URL: https://llhgagharnhyylbrcxwm.supabase.co
+  SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    defaults: { run: { working-directory: scripts/collector } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - name: Маленькие логотипы
+        env: { DRY: "${{ inputs.dry }}" }
+        run: node accept-lowres.mjs
+      - name: Официальные сайты
+        env: { DRY: "${{ inputs.dry }}" }
+        run: node accept-official.mjs
+      - name: Строгая проверка
+        if: inputs.dry != '1'
+        env: { DRY: "0" }
+        run: node strict-check.mjs
+      - name: Финальный цвет
+        if: inputs.dry != '1'
+        env: { SHARD: "0", SHARDS: "1" }
+        run: node final-scan.mjs
+      - name: Сегмент по сайту
+        if: inputs.dry != '1'
+        env: { DRY: "0", DEEP: "1", NODE_TLS_REJECT_UNAUTHORIZED: "0" }
+        run: node classify-sites.mjs
+      - name: Сводка
+        run: node stats.mjs

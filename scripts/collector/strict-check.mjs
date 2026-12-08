@@ -33,13 +33,15 @@ for (const r of all) {
   s.add(host(r.site_final_url || r.website || ""));
   domainsBySha.set(r.logo_sha256, s);
 }
-const reasons = { "ИНН на сайте не найден": 0, "одинаковый файл у разных компаний": 0, "снимок со страницы с 4+ цветами": 0, "6+ цветов": 0, "необычные пропорции": 0 };
+const reasons = { "ИНН на сайте не найден": 0, "на сайте чужой ИНН или домен продан": 0, "одинаковый файл у разных компаний": 0, "снимок со страницы с 4+ цветами": 0, "6+ цветов": 0, "необычные пропорции": 0 };
 let demoted = 0, kept = 0;
 for (const r of rows) {
   const flags = r.logo_flags ?? [];
   if (flags.includes("human_confirmed") || flags.includes("from_catalog")) { kept++; continue; }
   const why = [];
-  if (r.site_status !== "ok") why.push("ИНН на сайте не найден");
+  // сайт из официального источника (реестр, реестр ПО, каталог) — отсутствие ИНН на странице не считаем сомнением
+  if (r.site_status !== "ok" && !flags.includes("official_site")) why.push("ИНН на сайте не найден");
+  if (["other_inn", "domain_lost"].includes(r.site_status)) why.push("на сайте чужой ИНН или домен продан");
   if (r.logo_sha256 && (domainsBySha.get(r.logo_sha256)?.size ?? 0) > 1) why.push("одинаковый файл у разных компаний");
   const nColors = new Set((r.palette ?? []).map((c) => c.name)).size; // разные названия цветов
   if (flags.includes("rendered") && nColors >= 4) why.push("снимок со страницы с 4+ цветами");
