@@ -1,0 +1,32 @@
+name: Листы логотипов для просмотра
+on:
+  workflow_dispatch:
+    inputs:
+      set:
+        description: "check — на проверке; auto — выборка автоподтверждённых"
+        default: "check"
+      sample:
+        description: "сколько взять для auto"
+        default: "1000"
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults: { run: { working-directory: scripts/collector } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - env:
+          SUPABASE_URL: https://llhgagharnhyylbrcxwm.supabase.co
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          SET: ${{ inputs.set }}
+          SAMPLE: ${{ inputs.sample }}
+        run: node make-sheets.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sheets-${{ inputs.set }}
+          path: scripts/collector/sheets/
+          retention-days: 14
