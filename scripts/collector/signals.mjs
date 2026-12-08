@@ -8,7 +8,7 @@ const UA = "prcindex-research/1.0 (master's thesis; https://github.com/elussiive
 
 const reg = [];
 for (let f = 0; ; f += 1000) {
-  const { data, error } = await db.from("registry_companies").select("inn,ogrn,website,site_final_url,domain").order("inn").range(f, f + 999);
+  const { data, error } = await db.from("registry_companies").select("inn,ogrn,website,site_final_url,domain,site_status").order("inn").range(f, f + 999);
   if (error) throw error; reg.push(...data); if (data.length < 1000) break;
 }
 const SLD2 = new Set(["com.ru", "net.ru", "org.ru", "msk.ru", "spb.ru", "msk.su", "spb.su", "pp.ru", "co.uk", "com.ua", "com.kz", "org.kz"]);
@@ -25,6 +25,7 @@ const registrable = (u) => {
 const sig = new Map(reg.map((r) => [r.inn, { inn: r.inn }]));
 // Площадки и хостинги: страница компании на них — не её собственный сайт, рейтинг площадки к компании не относится
 const PLATFORM = new Set(["google.com", "t.me", "telegram.me", "vk.com", "vk.ru", "ok.ru", "reg.ru", "nic.ru", "tilda.ws", "tilda.cc", "wixsite.com", "wix.com", "github.io", "github.com", "hh.ru", "youtube.com", "rutube.ru", "dzen.ru", "taplink.cc", "taplink.ws", "ucoz.ru", "narod.ru", "blogspot.com", "wordpress.com", "ya.ru", "yandex.ru", "mail.ru", "list.ru", "bk.ru", "gmail.com", "facebook.com", "instagram.com", "beget.tech", "timeweb.ru", "netlify.app", "vercel.app", "webflow.io", "notion.site", "jimdo.com", "satu.kz"]);
+const PARKED = /(godaddy|expireddomains|sedo|dan\.com|hugedomains|afternic|parkingcrew|bodis|domainmarket|reg\.ru\/domain)/i;
 const hostOf = (u) => { try { return new URL(u.startsWith("http") ? u : `http://${u}`).host.toLowerCase().replace(/^www\./, ""); } catch { return null; } };
 
 // ---------- 1. Tranco ----------
@@ -39,7 +40,9 @@ try { listId = (await (await fetch("https://tranco-list.eu/api/lists/date/latest
 const today = new Date().toISOString().slice(0, 10);
 let inTranco = 0;
 for (const r of reg) {
-  const url = r.site_final_url || r.website || r.domain;
+  if (["domain_lost", "other_inn"].includes(r.site_status)) continue; // домен продан или сайт чужой
+  const url = r.website || r.site_final_url || r.domain; // берём адрес из источника, а не куда он перенаправил
+  if (PARKED.test(hostOf(r.site_final_url ?? "") ?? "")) continue;
   const dom = registrable(url);
   if (!dom) continue;
   const host = hostOf(url);
