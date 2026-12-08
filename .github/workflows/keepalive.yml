@@ -1,0 +1,15 @@
+name: Будилка Supabase (раз в 3 дня)
+# Бесплатный Supabase ставит проект на паузу после недели без обращений к базе.
+# Раз в три дня делаем один маленький запрос на чтение, чтобы проект оставался активным.
+on:
+  schedule:
+    - cron: "17 3 */3 * *"
+  workflow_dispatch:
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+        run: |
+          curl -sf -o /dev/null -w "HTTP %{http_code}\n" "https://llhgagharnhyylbrcxwm.supabase.co/rest/v1/it_activity_codes?select=code&limit=1" -H "apikey: $KEY" -H "Authorization: Bearer $KEY"
