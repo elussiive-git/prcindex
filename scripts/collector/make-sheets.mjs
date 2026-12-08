@@ -1,7 +1,8 @@
 // Листы с миниатюрами логотипов для просмотра глазами: 100 логотипов на листе (10×10), у каждого номер и домен.
 // Режимы (SET): check — все на проверке (logo_status = needs_check) с файлом;
 //               auto — случайная выборка автоподтверждённых (SAMPLE штук) для контроля качества.
-// Результат: sheets/sheet-001.png … и sheets/index.json ({ "001": ["ИНН", …] }) — выгружаются как артефакт GitHub.
+// Результат: листы и index.json ({ "001": ["ИНН", …] }) кладутся в закрытое хранилище Supabase (candidate-logos/_review/<набор>/),
+// в журнал печатаются временные ссылки на листы (действуют 7 дней).
 import { mkdirSync, writeFileSync } from "node:fs";
 import { chromium } from "playwright";
 import { createClient } from "@supabase/supabase-js";
@@ -65,5 +66,16 @@ for (let s = 0; s * PER < list.length; s++) {
   await page.screenshot({ path: `sheets/sheet-${id}.png`, fullPage: true });
 }
 await browser.close();
-writeFileSync("sheets/index.json", JSON.stringify({ set: SET, made: new Date().toISOString(), sheets: index }));
+const indexJson = JSON.stringify({ set: SET, made: new Date().toISOString(), sheets: index });
+writeFileSync("sheets/index.json", indexJson);
+const base = `_review/${SET}`;
+const { data: old } = await db.storage.from("candidate-logos").list(base, { limit: 1000 });
+if (old?.length) await db.storage.from("candidate-logos").remove(old.map((o) => `${base}/${o.name}`));
+await db.storage.from("candidate-logos").upload(`${base}/index.json`, Buffer.from(indexJson), { contentType: "application/json", upsert: true });
+for (const id of Object.keys(index)) {
+  const { readFileSync } = await import("node:fs");
+  await db.storage.from("candidate-logos").upload(`${base}/sheet-${id}.png`, readFileSync(`sheets/sheet-${id}.png`), { contentType: "image/png", upsert: true });
+  const { data: sig } = await db.storage.from("candidate-logos").createSignedUrl(`${base}/sheet-${id}.png`, 7 * 24 * 3600);
+  console.log(`ЛИСТ ${id} ${sig?.signedUrl}`);
+}
 console.log("Готово.");

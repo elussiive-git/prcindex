@@ -1,19 +1,23 @@
 // Записывает в базу решения по листам с миниатюрами (просмотр глазами).
-// Файл data/review/<имя>.json: { "set": "check"|"auto", "index": "<run id листов>", "sheets": { "001": { "bad": [3, 17], "unsure": [42] }, … } }
+// Файл data/review/<имя>.json: { "set": "check"|"auto", "made": "<время сборки листов из index.json>", "sheets": { "001": { "bad": [3, 17], "unsure": [42] }, … } }
 // Номера — ячейки листа (1–100). Всё, что не в bad/unsure, считается верным логотипом.
 //   верный  → logo_status = ready, пометка claude_reviewed (снимаются low_confidence / strict_doubt);
 //   bad     → logo_status = needs_search, пометки rejected + claude_reviewed (логотип не тот / не логотип);
 //   unsure  → без изменений, пометка claude_unsure (оставить человеку).
-// Индекс листов (какой ИНН в какой ячейке) берётся из sheets/index.json, сохранённого вместе с решениями: data/review/<имя>.index.json
+// Индекс листов (какой ИНН в какой ячейке) берётся из хранилища: candidate-logos/_review/<набор>/index.json
 import { readFileSync, readdirSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
 const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY, { auth: { persistSession: false } });
 const ONLY = process.env.REVIEW ?? "";
 const dir = new URL("./data/review/", import.meta.url);
-const files = readdirSync(dir).filter((f) => f.endsWith(".json") && !f.endsWith(".index.json") && (!ONLY || f.startsWith(ONLY)));
+const files = readdirSync(dir).filter((f) => f.endsWith(".json") && (!ONLY || f.startsWith(ONLY)));
 for (const f of files) {
   const dec = JSON.parse(readFileSync(new URL(f, dir), "utf8"));
-  const idx = JSON.parse(readFileSync(new URL(f.replace(/\.json$/, ".index.json"), dir), "utf8")).sheets;
+  const { data: blob, error: ie } = await db.storage.from("candidate-logos").download(`_review/${dec.set}/index.json`);
+  if (ie) throw ie;
+  const idxFile = JSON.parse(await blob.text());
+  if (dec.made && idxFile.made !== dec.made) throw new Error(`${f}: листы пересобраны после просмотра (${idxFile.made} ≠ ${dec.made}) — номера ячеек могли сдвинуться`);
+  const idx = idxFile.sheets;
   const stat = { ok: 0, bad: 0, unsure: 0, skipped: 0 };
   for (const [sheet, d] of Object.entries(dec.sheets)) {
     const inns = idx[sheet] ?? [];
