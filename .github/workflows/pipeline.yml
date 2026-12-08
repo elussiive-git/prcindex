@@ -1,0 +1,67 @@
+name: Дособор логотипов (цепочка)
+# По порядку: маленькие логотипы → сборщик (старые карточки) → сборщик (логотип не найден) → строгая проверка → финальный цвет → сегмент по сайту
+on: workflow_dispatch
+concurrency:
+  group: collect-sites
+  cancel-in-progress: false
+env:
+  SUPABASE_URL: https://llhgagharnhyylbrcxwm.supabase.co
+  SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+jobs:
+  lowres:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: scripts/collector } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install --no-audit --no-fund @supabase/supabase-js
+      - run: node accept-lowres.mjs
+  collect:
+    needs: lowres
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [remaining, nologo]
+        shard: [0, 1, 2]
+    defaults: { run: { working-directory: scripts/collector } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - env:
+          MODE: ${{ matrix.mode }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: 3
+          CONCURRENCY: 3
+          LIMIT: "0"
+        run: node collect.mjs
+  after:
+    needs: collect
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    defaults: { run: { working-directory: scripts/collector } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - name: Повторы файлов
+        run: node finalize.mjs
+      - name: Строгая проверка
+        env: { DRY: "0" }
+        run: node strict-check.mjs
+      - name: Финальный цвет
+        env: { SHARD: "0", SHARDS: "1" }
+        run: node final-scan.mjs
+      - name: Сегмент по сайту
+        env: { DRY: "0", DEEP: "1", NODE_TLS_REJECT_UNAUTHORIZED: "0" }
+        run: node classify-sites.mjs
+      - name: Сводка
+        run: node stats.mjs
