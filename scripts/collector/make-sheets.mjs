@@ -32,6 +32,11 @@ const bgOf = (r) => {
   return "#fff";
 };
 const host = (r) => { try { return new URL(r.website.startsWith("http") ? r.website : `http://${r.website}`).host.replace(/^www\./, ""); } catch { return r.domain ?? ""; } };
+const label = (r) => {
+  const n = r.brand || r.name || "";
+  const q = n.match(/["«“]([^"»”]+)["»”]/);
+  return (q ? q[1] : n.replace(/^(общество с ограниченной ответственностью|акционерное общество|публичное акционерное общество|закрытое акционерное общество|ооо|ао|пао|зао)\s*/i, "")).trim();
+};
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 mkdirSync("sheets", { recursive: true });
@@ -51,7 +56,7 @@ for (let s = 0; s * PER < list.length; s++) {
       const buf = Buffer.from(await blob.arrayBuffer());
       src = `data:${TYPE[r.logo_storage_path.split(".").pop().toLowerCase()] ?? blob.type};base64,${buf.toString("base64")}`;
     } catch {}
-    cells.push(`<div class="c"><div class="p" style="background:${bgOf(r)}">${src ? `<img src="${src}">` : "нет файла"}</div><div class="t"><b>${i + 1}</b> ${esc((r.brand || r.name || "").slice(0, 26))}<br><span>${esc(host(r).slice(0, 30))}</span></div></div>`);
+    cells.push(`<div class="c"><div class="p" style="background:${bgOf(r)}">${src ? `<img src="${src}">` : "нет файла"}</div><div class="t"><b>${i + 1}</b> ${esc(label(r).slice(0, 24))}<br><span>${esc(host(r).slice(0, 30))}</span></div></div>`);
   }
   await page.setContent(`<html><head><style>
     body{margin:0;padding:10px;font:12px/1.2 -apple-system,Arial,sans-serif;background:#eef0f5}
@@ -59,7 +64,7 @@ for (let s = 0; s * PER < list.length; s++) {
     .c{background:#fff;border:1px solid #d5d8e0;border-radius:6px;overflow:hidden}
     .p{height:84px;display:flex;align-items:center;justify-content:center}
     .p img{max-width:150px;max-height:72px;object-fit:contain}
-    .t{padding:3px 5px;height:30px;overflow:hidden;color:#222}.t b{color:#c0392b;font-size:13px}.t span{color:#777;font-size:11px}
+    .t{padding:3px 5px;height:32px;overflow:hidden;color:#222}.t b{color:#c0392b;font-size:13px}.t span{color:#777;font-size:11px}
     h1{font-size:15px;margin:0 0 8px}
   </style></head><body><h1>Лист ${id} · набор «${SET}»</h1><div class="g">${cells.join("")}</div></body></html>`, { waitUntil: "load" });
   await page.waitForTimeout(300);
