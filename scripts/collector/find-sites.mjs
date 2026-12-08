@@ -9,7 +9,7 @@
 // Переменные окружения: SUPABASE_URL, SUPABASE_SECRET_KEY, LIMIT (0 = все), SHARD, SHARDS, ORDER = inn | headcount
 import { createClient } from "@supabase/supabase-js";
 
-const FINDER = "site-finder-v2";
+const FINDER = "site-finder-v3";
 const env = (k, d) => process.env[k] ?? d;
 const LIMIT = Number(env("LIMIT", "") || "0");
 const SHARD = Number(env("SHARD", "0")), SHARDS = Number(env("SHARDS", "1"));
@@ -47,6 +47,30 @@ function domainGuesses(brand) {
   for (const tld of ["ru", "com", "tech", "io", "pro"])
     for (const s of stems) if (s.length >= 3 && s.length <= 40) out.push(`${s}.${tld}`);
   return out.slice(0, 20);
+}
+
+// v3: дополнительные варианты, которых не было в v1/v2 — аббревиатура из первых букв слов, суффиксы (soft, it, group…),
+// другие зоны (.su, .net, .org, .online, .рф). Уже проверенные адреса пропускаем.
+const STOP = new Set(["и", "в", "по", "на", "для", "с", "компания", "фирма", "группа"]);
+function domainGuessesV3(brand, triedHosts) {
+  const raw = brand.toLowerCase().replace(/[^a-zа-яё0-9\s-]/gi, " ").split(/[\s-]+/).filter(Boolean);
+  const words = raw.filter((w) => !STOP.has(w));
+  if (!words.length) return [];
+  const tr = words.map((x) => translit(x).replace(/[^a-z0-9]/g, "")).filter(Boolean);
+  const stems = new Set();
+  const joined = tr.join("");
+  if (words.length >= 2) stems.add(words.map((w) => translit(w[0])).join("").replace(/[^a-z0-9]/g, "")); // аббревиатура
+  if (joined.length >= 3 && joined.length <= 15) for (const suf of ["soft", "it", "group", "tech", "lab", "systems", "dev", "pro", "-it", "-soft", "-group"]) stems.add(joined + suf);
+  const out = [];
+  const abbr0 = words.length >= 2 ? words.map((w) => translit(w[0])).join("").replace(/[^a-z0-9]/g, "") : null;
+  if (abbr0 && abbr0.length >= 2) out.push(`${abbr0}.ru`);
+  if (joined.length >= 3) for (const tld of ["su", "net", "org", "online", "ru.com", "info", "biz"]) out.push(`${joined}.${tld}`);
+  for (const s of stems) if (s.length >= 2 && s.length <= 40) out.push(`${s.replace(/^-/, "")}.ru`);
+  const cyr = words.join("");
+  if (/[а-яё]/.test(cyr) && cyr.length >= 3) { try { out.push(new URL(`http://${cyr}.рф`).host); } catch {} }
+  const abbr = words.length >= 2 ? words.map((w) => translit(w[0])).join("").replace(/[^a-z0-9]/g, "") : null;
+  if (abbr && abbr.length >= 2) for (const tld of ["com", "tech", "su"]) out.push(`${abbr}.${tld}`);
+  return [...new Set(out)].filter((h) => !triedHosts.has(h)).slice(0, 25);
 }
 
 // ---------- загрузка страниц и поиск ИНН ----------
@@ -187,7 +211,14 @@ async function findOne(row) {
     }
   }
   // 2) угадывание адреса (если прежняя версия поисковика уже угадывала — не повторяем)
-  const guessedBefore = row.collect_log?.finder === "site-finder-v1";
+  const guessedBefore = ["site-finder-v1", "site-finder-v2"].includes(row.collect_log?.finder) || (row.collect_log?.tried ?? []).some((t) => t.via === "guess");
+  if (!found && guessedBefore) {
+    const triedHosts = new Set((row.collect_log?.tried ?? []).map((t) => t.host));
+    for (const d of domainGuessesV3(brand, triedHosts)) {
+      found = await tryUrl(`https://${d}`, "guess");
+      if (found) break;
+    }
+  }
   if (!found && !guessedBefore) {
     for (const d of domainGuesses(brand)) {
       found = await tryUrl(`https://${d}`, "guess");
