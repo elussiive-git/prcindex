@@ -1,9 +1,12 @@
-// Сегмент по сайту компании для карточек, где он ещё не определён (classification_status = 'needs').
-//  • Есть коды Минцифры с сайта, но они из разных сегментов → выбираем среди этих сегментов тот, о котором говорит описание сайта.
-//  • Кодов на сайте нет → сегмент по описанию сайта (заголовок и описание страницы), segment_source = 'description'.
-// Сегмент ставится, только если описание явно указывает на один сегмент (есть совпадения и заметный отрыв от второго);
-// иначе карточка остаётся в «требуется классификация». Ручные решения (classification_status = 'ready') не трогаем.
-// Слова-признаки и итог пишутся в evidence, чтобы было видно, почему выбран сегмент.
+// Сегмент по сайту компании.
+//  • Есть коды Минцифры с сайта, но они из разных сегментов → выбираем среди этих сегментов тот, о котором говорит
+//    описание сайта (официальный сегмент: он всё равно из кодов компании).
+//  • Кодов нет → НЕОФИЦИАЛЬНЫЙ сегмент по описанию / тексту сайта: пишется в segment_extra, официальный сегмент
+//    не трогается, в «Готово» такая карточка не попадает (решение владельца 09.12.2026). Нужен, чтобы компании
+//    без кодов не выпадали из сегментации, но было видно, что сегмент не официальный.
+// Сегмент ставится, только если описание явно указывает на один сегмент (есть совпадения и заметный отрыв от второго).
+// Ручные решения (segment_source = manual, или выбор основного кода владельцем) не трогаем.
+// REDO=1 — пересчитать неофициальный сегмент и там, где он уже есть.
 import { createClient } from "@supabase/supabase-js";
 import { SEG } from "./codes.mjs";
 
@@ -11,6 +14,7 @@ const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KE
 const DRY = process.env.DRY === "1";
 // DEEP=1: если по заголовку и описанию сегмент не ясен — читаем текст главной страницы и страниц «О компании» / «Услуги»
 const DEEP = process.env.DEEP === "1";
+const REDO = process.env.REDO === "1";
 const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 async function fetchText(url, ms = 12000) {
   const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms);
@@ -96,13 +100,18 @@ function pick(scores, allowed) {
 const rows = [];
 for (let from = 0; ; from += 1000) {
   const { data, error } = await db.from("registry_companies")
-    .select("inn,brand,name,website,site_description,it_codes,segment,segment_source,classification_status,evidence")
-    .eq("classification_status", "needs").not(DEEP ? "website" : "site_description", "is", null).order("inn").range(from, from + 999);
+    .select("inn,brand,name,website,site_description,it_codes,segment,segment_source,classification_status,evidence,segment_extra")
+    .not(DEEP ? "website" : "site_description", "is", null).order("inn").range(from, from + 999);
   if (error) throw error;
   rows.push(...data);
   if (data.length < 1000) break;
 }
-console.log(`Карточек без сегмента с описанием сайта: ${rows.length}`);
+// с кодами из разных сегментов и ещё не классифицированные — или без кодов и без неофициального сегмента
+const todo = rows.filter((r) => r.segment_source !== "manual" && (r.it_codes?.length
+  ? r.classification_status === "needs"
+  : REDO || !r.segment_extra));
+rows.length = 0; rows.push(...todo);
+console.log(`Карточек для сегментации: ${rows.length} (с кодами из разных сегментов — ${rows.filter((r) => r.it_codes?.length).length}, без кодов — ${rows.filter((r) => !r.it_codes?.length).length})`);
 const stat = { byCodes: 0, byText: 0, left: 0, errors: 0 };
 const bySeg = {};
 const samples = [];
@@ -112,24 +121,27 @@ async function one(r) {
   let sc = score(text);
   if (DEEP) { const deep = await siteText(r.website); if (!deep) { stat.left++; return; } text = `${text} ${deep}`; sc = score(text); }
   const codeSegs = [...new Set((r.it_codes ?? []).filter((c) => c !== "1.01" && c !== "2.01").map((c) => SEG[c]).filter(Boolean))];
-  let res = null, source = null;
-  if (codeSegs.length > 1) { res = pick(sc, codeSegs); source = "codes"; }
-  else if (!r.it_codes?.length || r.segment_source !== "codes") { res = pick(sc); source = "description"; }
+  const hasCodes = Boolean(r.it_codes?.length);
+  if (hasCodes && codeSegs.length < 2) { stat.left++; return; }
+  const res = hasCodes ? pick(sc, codeSegs) : pick(sc);
+  const source = hasCodes ? "codes" : "description";
   if (!res) { stat.left++; return; }
   stat[source === "codes" ? "byCodes" : "byText"]++;
   bySeg[res.segment] = (bySeg[res.segment] ?? 0) + 1;
-  if (samples.length < 40) samples.push(`${r.inn} «${r.brand ?? r.name}» → ${res.segment} [${res.hits.join(", ")}] :: ${text.slice(0, 120)}`);
+  if (samples.length < 40) samples.push(`${r.inn} «${r.brand ?? r.name}» → ${res.segment}${hasCodes ? "" : " (неофиц.)"} [${res.hits.join(", ")}] :: ${text.slice(0, 120)}`);
   if (DRY) return;
-  const note = source === "codes"
-    ? `Сегмент выбран среди сегментов кодов с сайта по описанию сайта (признаки: ${res.hits.join(", ")}).`
-    : `Сегмент определён автоматически по ${DEEP ? "тексту сайта" : "описанию сайта"} (признаки: ${res.hits.join(", ")}). Кодов Минцифры на сайте нет.`;
-  const { error } = await db.from("registry_companies").update({
-    segment: res.segment, segment_source: source, classification_status: "ready",
-    evidence: note, updated_at: new Date().toISOString(),
-  }).eq("inn", r.inn).eq("classification_status", "needs");
+  const { error } = hasCodes
+    ? await db.from("registry_companies").update({
+        segment: res.segment, segment_source: "codes", classification_status: "ready", updated_at: new Date().toISOString(),
+        evidence: `Сегмент выбран среди сегментов кодов с сайта по описанию сайта (признаки: ${res.hits.join(", ")}).`,
+      }).eq("inn", r.inn).eq("classification_status", "needs")
+    : await db.from("registry_companies").update({
+        segment_extra: res.segment, updated_at: new Date().toISOString(),
+        segment_extra_note: `Неофициальный сегмент: кодов Минцифры на сайте нет, сегмент определён автоматически по ${DEEP ? "тексту сайта" : "описанию сайта"} (признаки: ${res.hits.join(", ")}).`,
+      }).eq("inn", r.inn);
   if (error) { stat.errors++; console.log(r.inn, error.message); }
 }
 await Promise.all(Array.from({ length: DEEP ? 8 : 1 }, async () => { for (let r; (r = queue.shift()); ) await one(r); }));
 console.log(samples.join("\n"));
 console.log("По сегментам:", JSON.stringify(bySeg));
-console.log(`Итог${DRY ? " (пробный, без записи)" : ""}: выбрано среди кодов — ${stat.byCodes}, по описанию — ${stat.byText}, оставлено для ручной классификации — ${stat.left}, ошибок — ${stat.errors}.`);
+console.log(`Итог${DRY ? " (пробный, без записи)" : ""}: выбрано среди кодов — ${stat.byCodes}, неофициальный сегмент по описанию — ${stat.byText}, не определено — ${stat.left}, ошибок — ${stat.errors}.`);

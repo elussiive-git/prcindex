@@ -1,0 +1,56 @@
+name: Коды Минцифры на сайтах (все способы)
+
+# Ищет коды видов ИТ-деятельности (приказ № 449) на сайтах: главная и подвал, страницы об аккредитации,
+# PDF/DOC/DOCX, карта сайта, типовые адреса, «О компании» / «Реквизиты» / «Документы» / «Контакты».
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "missing — у кого кодов нет и проверка не закончена; all — все с сайтом (строгая перепроверка); failed — где проверить не удалось; inns — список ИНН"
+        type: choice
+        options: [missing, all, failed, inns]
+        default: missing
+      limit:
+        description: "Сколько компаний на каждое из 6 заданий (пусто = все)"
+        default: ""
+      inns:
+        description: "ИНН через запятую (для inns)"
+        default: ""
+      dry:
+        description: "1 — пробный прогон без записи в базу"
+        default: "0"
+
+concurrency:
+  group: find-codes
+  cancel-in-progress: false
+
+jobs:
+  codes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    defaults:
+      run:
+        working-directory: scripts/collector
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - name: Поиск кодов
+        env:
+          SUPABASE_URL: https://llhgagharnhyylbrcxwm.supabase.co
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          MODE: ${{ inputs.mode }}
+          LIMIT: ${{ inputs.limit }}
+          INNS: ${{ inputs.inns }}
+          DRY: ${{ inputs.dry }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: 6
+          CONCURRENCY: 4
+        run: node find-codes.mjs

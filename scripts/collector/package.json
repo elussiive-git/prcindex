@@ -5,6 +5,9 @@
   "description": "Сбор логотипов и кодов Минцифры с сайтов кандидатов настоящим браузером (Playwright). Запускается в GitHub Actions.",
   "dependencies": {
     "@supabase/supabase-js": "^2.81.0",
-    "playwright": "^1.49.0"
+    "playwright": "^1.49.0",
+    "mammoth": "^1.8.0",
+    "pdfjs-dist": "^4.10.38",
+    "word-extractor": "^1.0.4"
   }
 }

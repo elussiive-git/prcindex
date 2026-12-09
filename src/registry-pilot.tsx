@@ -41,8 +41,15 @@ type Candidate = {
   classificationStatus: "needs" | "ready";
   customLogo?: string;
   itCodes: string[];
-  segmentSource: "codes" | "description" | null;
+  segmentSource: "codes" | "description" | "manual" | null;
   codesUrl: string;
+  codesState: "found" | "none" | "untrusted" | "failed" | "";
+  codesHow: string;
+  codesReason: string;
+  codesSteps: string[];
+  segmentExtra: string;
+  segmentExtraNote: string;
+  finalColor: boolean;
   segmentLegacy: string;
   primaryCode: string;
   logoFlags: string[];
@@ -76,7 +83,11 @@ type DbRow = {
   logo_status: LogoStatus;
   classification_status: "needs" | "ready";
   it_codes: string[] | null;
-  segment_source: "codes" | "description" | null;
+  segment_source: "codes" | "description" | "manual" | null;
+  codes_check: { state?: Candidate["codesState"]; how?: string; reason?: string | null; steps?: string[] } | null;
+  segment_extra: string | null;
+  segment_extra_note: string | null;
+  color_scanner: string | null;
   codes_found_url: string | null;
   segment_legacy: string | null;
   primary_code: string | null;
@@ -90,7 +101,7 @@ type DbRow = {
   created_at: string;
 };
 const columns =
-  "inn,ogrn,registry_number,name,decision_date,decision_number,headcount,website,domain,brand,segment,tags,confidence,evidence,evidence_url,palette,palette_type,logo_url,logo_status,classification_status,it_codes,segment_source,codes_found_url,segment_legacy,primary_code,logo_flags,site_status,site_note,logo_storage_path,color_scanned_at,primary_code_auto,site_description,created_at";
+  "inn,ogrn,registry_number,name,decision_date,decision_number,headcount,website,domain,brand,segment,tags,confidence,evidence,evidence_url,palette,palette_type,logo_url,logo_status,classification_status,it_codes,segment_source,codes_found_url,segment_legacy,primary_code,logo_flags,site_status,site_note,logo_storage_path,color_scanned_at,primary_code_auto,site_description,created_at,codes_check,segment_extra,segment_extra_note,color_scanner";
 
 const tidyName = (name: string) =>
   name
@@ -130,6 +141,13 @@ const toCandidate = (x: DbRow): Candidate => ({
   itCodes: x.it_codes || [],
   segmentSource: x.segment_source,
   codesUrl: x.codes_found_url || "",
+  codesState: x.codes_check?.state || "",
+  codesHow: x.codes_check?.how || "",
+  codesReason: x.codes_check?.reason || "",
+  codesSteps: x.codes_check?.steps || [],
+  segmentExtra: x.segment_extra || "",
+  segmentExtraNote: x.segment_extra_note || "",
+  finalColor: x.color_scanner === "2.1-ts",
   segmentLegacy: x.segment_legacy || "",
   primaryCode: x.primary_code || "",
   logoFlags: x.logo_flags || [],
@@ -287,6 +305,9 @@ type Queue = "main" | "logo" | "classification" | "review" | "recheck" | "auto";
 // На перепроверку через Chrome: отклонённые логотипы и сайты, которые сервер не смог разобрать
 const RECHECK_SITE = ["no_inn", "needs_browser", "unreachable", "cert_error", "other_inn", "domain_lost"];
 type Counts = { total: number; site: number; ready: number; logo: number; classification: number; review: number; auto: number };
+type CodesFilter = "all" | "with" | "without" | "unchecked";
+type CodeCounts = Record<CodesFilter, number>;
+const NO_CODES = "it_codes.is.null,it_codes.eq.{}";
 const pageSize = 100;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -295,8 +316,23 @@ function applyQueue(query: any, queue: Queue) {
   if (queue === "review") return query.eq("logo_status", "needs_check").not("logo_storage_path", "is", null);
   if (queue === "auto") return query.contains("logo_flags", ["auto_confirmed"]);
   if (queue === "recheck") return query.or(`site_status.in.(${RECHECK_SITE.join(",")}),logo_flags.cs.{rejected},logo_flags.cs.{low_confidence}`);
-  if (queue === "classification") return query.eq("classification_status", "needs");
-  return query.eq("logo_status", "ready").eq("classification_status", "ready");
+  // классифицировать нужно только карточки с кодами, где основной код не выбран однозначно
+  if (queue === "classification") return query.eq("classification_status", "needs").not("it_codes", "is", null).neq("it_codes", "{}");
+  // строгое «Готово»: логотип + сайт подтверждён (ИНН или официальный) + коды Минцифры + сегмент из кодов + финальный цвет
+  return query.eq("logo_status", "ready").eq("classification_status", "ready").eq("segment_source", "codes")
+    .not("it_codes", "is", null).neq("it_codes", "{}").eq("color_scanner", "2.1-ts")
+    .or("site_status.eq.ok,logo_flags.cs.{official_site}");
+}
+// Фильтр по кодам Минцифры. «Без кодов» — только если сборщик прошёл все способы размещения на сайте (codes_check.state = none).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function applyCodes(query: any, f: CodesFilter) {
+  if (f === "with") return query.not("it_codes", "is", null).neq("it_codes", "{}");
+  if (f === "without") return query.eq("codes_check->>state", "none").or(NO_CODES);
+  if (f === "unchecked")
+    return query.not("website", "is", null).or(
+      "and(it_codes.is.null,codes_check.is.null),and(it_codes.is.null,codes_check->>state.neq.none),and(it_codes.eq.{},codes_check.is.null),and(it_codes.eq.{},codes_check->>state.neq.none)",
+    );
+  return query;
 }
 
 export function RegistryPilot({ mode }: { mode?: "recheck" } = {}) {
@@ -305,6 +341,8 @@ export function RegistryPilot({ mode }: { mode?: "recheck" } = {}) {
   const [shownTotal, setShownTotal] = useState(0);
   const [selectedInn, setSelectedInn] = useState<string | null>(null);
   const [queue, setQueue] = useState<Queue>(mode === "recheck" ? "recheck" : "main");
+  const [codesFilter, setCodesFilter] = useState<CodesFilter>("all");
+  const [codeCounts, setCodeCounts] = useState<CodeCounts | null>(null);
   const [visible, setVisible] = useState(pageSize);
   const [search, setSearch] = useState("");
   const [term, setTerm] = useState("");
@@ -316,7 +354,7 @@ export function RegistryPilot({ mode }: { mode?: "recheck" } = {}) {
     const t = setTimeout(() => setTerm(search.trim()), 350);
     return () => clearTimeout(t);
   }, [search]);
-  useEffect(() => setVisible(pageSize), [queue, term]);
+  useEffect(() => setVisible(pageSize), [queue, term, codesFilter]);
 
   const loadCounts = useCallback(async () => {
     if (!supabase) return;
@@ -343,14 +381,25 @@ export function RegistryPilot({ mode }: { mode?: "recheck" } = {}) {
       auto: autoQ.count ?? 0,
     });
   }, []);
+  // счётчики фильтра по кодам — внутри текущей очереди
+  const loadCodeCounts = useCallback(async () => {
+    if (!supabase) return;
+    const db = supabase;
+    const head = () => applyQueue(db.from("registry_companies").select("inn", { count: "exact", head: true }), queue);
+    const keys: CodesFilter[] = ["all", "with", "without", "unchecked"];
+    const res = await Promise.all(keys.map((k) => applyCodes(head(), k)));
+    const failed = res.find((x) => x.error);
+    if (failed) throw failed.error;
+    setCodeCounts(Object.fromEntries(keys.map((k, i) => [k, res[i].count ?? 0])) as CodeCounts);
+  }, [queue]);
 
   const loadPage = useCallback(async () => {
     if (!supabase) return;
     setLoading(true);
-    let query = applyQueue(
+    let query = applyCodes(applyQueue(
       supabase.from("registry_companies").select(columns, { count: "exact" }),
       queue,
-    );
+    ), codesFilter);
     if (term) {
       const safe = term.replace(/[%,()]/g, " ");
       query = /^\d{4,}$/.test(term)
@@ -373,11 +422,14 @@ export function RegistryPilot({ mode }: { mode?: "recheck" } = {}) {
     }
     setItems(rows);
     setShownTotal(count ?? 0);
-  }, [queue, term, visible]);
+  }, [queue, term, visible, codesFilter]);
 
   useEffect(() => {
     loadCounts().catch((e) => setError(String(e.message || e)));
   }, [loadCounts]);
+  useEffect(() => {
+    loadCodeCounts().catch((e) => setError(String(e.message || e)));
+  }, [loadCodeCounts]);
   useEffect(() => {
     loadPage().catch((e) => {
       setLoading(false);
@@ -562,7 +614,7 @@ export function RegistryPilot({ mode }: { mode?: "recheck" } = {}) {
   const titles = {
     main: [
       "Готовые карточки",
-      "Логотип подтверждён и сегмент определён",
+      "Логотип и сайт подтверждены, коды Минцифры найдены, сегмент по кодам, финальный цвет",
     ],
     logo: [
       "Требуется поиск или проверка логотипа",
@@ -606,8 +658,9 @@ export function RegistryPilot({ mode }: { mode?: "recheck" } = {}) {
           <h2>Компании из реестра Минцифры</h2>
           <p>
             Все действующие аккредитованные ИТ-компании. С сайтом —{" "}
-            {fmt(counts?.site)}. Карточка готова после проверки логотипа и
-            классификации.
+            {fmt(counts?.site)}. Карточка готова, когда подтверждены логотип и
+            сайт, на сайте найдены коды Минцифры, по ним определён сегмент и
+            посчитан финальный цвет.
           </p>
         </div>
         <div className="registry-count">
@@ -666,6 +719,19 @@ export function RegistryPilot({ mode }: { mode?: "recheck" } = {}) {
           placeholder="Название, домен или ИНН"
         />
       </label>
+      <div className="codes-filter">
+        <span>Коды Минцифры:</span>
+        {([
+          ["all", "все"],
+          ["with", "с кодами"],
+          ["without", "без кодов (сайт проверен полностью)"],
+          ["unchecked", "коды ещё не проверены"],
+        ] as [CodesFilter, string][]).map(([k, label]) => (
+          <button key={k} className={codesFilter === k ? "active" : ""} onClick={() => setCodesFilter(k)}>
+            {label} <b>{codeCounts ? fmt(codeCounts[k]) : "…"}</b>
+          </button>
+        ))}
+      </div>
       {mode !== "recheck" && <div className="registry-tools">
         <button className="load-more" disabled={/^(Определяем|Ищем|Собираем)/.test(batch)} onClick={() => collectAll(true)}>
           Собрать следующие 60 сайтов
@@ -739,11 +805,18 @@ export function RegistryPilot({ mode }: { mode?: "recheck" } = {}) {
                   <small>
                     {x.website ? x.website.replace(/^https?:\/\//, "") : "сайт не указан"}
                   </small>
-                  {x.segment !== "Не определено" && (
+                  {x.segment !== "Не определено" ? (
                     <small className="candidate-segment-line" title={x.itCodes.join(", ")}>
                       {x.segment}
-                      {x.primaryCode ? ` · ${x.primaryCode}` : x.itCodes.length ? ` · ${x.itCodes.length} код.` : " · по описанию"}
+                      {x.primaryCode ? ` · ${x.primaryCode}` : x.itCodes.length ? ` · ${x.itCodes.length} код.` : x.segmentSource === "manual" ? " · вручную, без кодов" : " · по описанию"}
                     </small>
+                  ) : x.segmentExtra ? (
+                    <small className="candidate-segment-line unofficial" title={x.segmentExtraNote}>
+                      {x.segmentExtra} · неофициальный
+                    </small>
+                  ) : null}
+                  {!x.itCodes.length && x.website && (
+                    <small className="candidate-codes-state">{x.codesState === "none" ? "кодов на сайте нет" : x.codesState === "failed" ? "коды проверить не удалось" : x.codesState === "untrusted" ? "коды на неподтверждённом сайте" : "коды не проверены"}</small>
                   )}
                   <div>
                     {x.palette.length ? (
@@ -890,7 +963,7 @@ function CandidateDrawer({
       segmentSource: (codeSegment
         ? "codes"
         : segment && segment !== "Не определено"
-          ? "description"
+          ? "manual"
           : null) as Candidate["segmentSource"],
       tags: tags
         .split(",")
@@ -1214,7 +1287,9 @@ function CandidateDrawer({
             ...(item.siteNote ? [["Заметка", item.siteNote]] : []),
             ["Коды Минцифры", item.itCodes.length ? item.itCodes.join(", ") : "не указаны"],
             ["Основной код", item.primaryCode || "—"],
-            ["Основание сегмента", item.segmentSource === "codes" ? "коды на сайте" : item.segmentSource === "description" ? "по описанию услуг" : "—"],
+            ["Основание сегмента", item.segmentSource === "codes" ? "коды на сайте" : item.segmentSource === "manual" ? "выбран вручную, без кодов" : item.segmentSource === "description" ? "по описанию услуг" : "—"],
+            ["Проверка кодов на сайте", item.itCodes.length ? (item.codesHow === "text" ? "найдены, указаны словами" : "найдены") : item.codesState === "none" ? `кодов нет — проверено: ${item.codesSteps.join("; ")}` : item.codesState === "failed" ? `не удалось: ${item.codesReason}` : item.codesState === "untrusted" ? item.codesReason : "ещё не проверялось"],
+            ...(item.segmentExtra ? [["Неофициальный сегмент", `${item.segmentExtra}${item.segmentExtraNote ? ` — ${item.segmentExtraNote}` : ""}`]] : []),
             ...(item.segmentLegacy ? [["Сегмент по старому списку", item.segmentLegacy]] : []),
             ["Уверенность", item.confidence],
           ].map(([a, b]) => (
