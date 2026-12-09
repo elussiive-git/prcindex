@@ -15,7 +15,7 @@ import { chromium } from "playwright";
 import { createClient } from "@supabase/supabase-js";
 import { SEG, findCodes, findCodesByText, suggestPrimary, unambiguousPrimary } from "./codes.mjs";
 
-const VERSION = "codes-v1";
+const VERSION = "codes-v2";
 const env = (k, d) => process.env[k] ?? d;
 const MODE = env("MODE", "missing");
 const LIMIT = Number(env("LIMIT", "") || "0");
@@ -28,7 +28,10 @@ const COLS = "inn,name,website,site_final_url,site_status,logo_flags,it_codes,co
 const BAD_SITE = ["other_inn", "domain_lost"];
 
 // Признаки ссылок: сильные — раздел об аккредитации / видах деятельности; средние — страницы, где такие сведения часто лежат
-const STRONG = /(аккредит|akkredit|accredit|449|ит-деятельн|it-deyat|it-activ|вид[а-я]* деятельн|vid[a-z]*-deyat|deyatelnost|минцифр|mincifr|mintsifr|mintsyfr|раскрыт|raskryt|disclosure|сведени[яй]|svedeni|информаци[яи] (?:об?|для)|льгот|it-компани|it-kompan|ит-компани)/i;
+const STRONG = /(аккредит|akkredit|akkreditat|accredit|449|ит-деятельн|it-deyat|it-activ|вид[а-я]* деятельн|vid[a-z]*-deyat|deyatelnost|минцифр|mincifr|mintsifr|mintsyfr|раскрыт|raskryt|disclosure)/i;
+const INFO = /(сведени[яй]|svedeni|информаци[яи] (?:об?|для)|informaciya|informatsiya)/i;
+// новости, блоги, статьи — в конец очереди и без распознавания кодов словами
+const NEWS = /\/(news|novosti|blog|press|press-center|pressa|smi|media|stati|articles?|publications?|publikacii|event|sobytiya|vacanc|career|job)s?(\/|$)/i;
 const MEDIUM = /(о компании|о нас|об? организац|about|company|kompani|o-nas|o_nas|реквизит|rekvizit|requisit|документ|document|doc|правов|legal|юридическ|контакт|contact|info|инфо)/i;
 const FILE = /\.(pdf|docx?|rtf)(?:$|\?)/i;
 const PATHS = ["/akkreditaciya", "/akkreditatsiya", "/accreditation", "/it-akkreditaciya", "/akkreditaciya-it", "/it-accreditation",
@@ -71,14 +74,15 @@ let pdfjs = null, mammoth = null, WordExtractor = null;
 async function fileText(buf, kind) {
   if (kind === "pdf") {
     pdfjs ??= await import("pdfjs-dist/legacy/build/pdf.mjs");
-    const doc = await pdfjs.getDocument({ data: new Uint8Array(buf), disableFontFace: true, useSystemFonts: false, isEvalSupported: false, verbosity: 0 }).promise;
+    const task = pdfjs.getDocument({ data: new Uint8Array(buf), disableFontFace: true, useSystemFonts: false, isEvalSupported: false, verbosity: 0 });
+    const doc = await task.promise;
     let text = "";
     for (let i = 1; i <= Math.min(doc.numPages, 15); i++) {
       const page = await doc.getPage(i);
       const c = await page.getTextContent();
       text += " " + c.items.map((x) => x.str).join(" ");
     }
-    await doc.destroy().catch(() => {});
+    try { await task.destroy(); } catch { /* */ }
     return text;
   }
   if (kind === "docx") {
@@ -105,9 +109,11 @@ function decode(buf, type = "") {
 }
 
 const registrable = (host) => host.replace(/^www\./, "").split(".").slice(-2).join(".");
-function detect(text) {
+function detect(text, url) {
   const nums = findCodes(text);
   if (nums.length) return { codes: nums, how: "numbers" };
+  let path = ""; try { path = new URL(url).pathname; } catch { /* */ }
+  if (NEWS.test(path)) return null;
   const words = findCodesByText(text);
   return words.length ? { codes: words, how: "text" } : null;
 }
@@ -119,7 +125,7 @@ async function checkOne(browser, row) {
   const page = await ctx.newPage();
   let best = null; // { codes, how, url }
   const consider = (text, url) => {
-    const r = detect(text);
+    const r = detect(text, url);
     if (!r) return false;
     // цифрами — надёжнее, чем словами; при равенстве способа берём больше кодов
     if (!best || (best.how === "text" && r.how === "numbers") || (best.how === r.how && r.codes.length > best.codes.length)) best = { ...r, url };
@@ -187,7 +193,7 @@ async function checkOne(browser, row) {
       const key = u.href;
       if (key === home.href || key === home.origin + "/") return;
       const s = `${label} ${decodeURIComponent(u.pathname)}`;
-      const score = base + (STRONG.test(s) ? 10 : 0) + (MEDIUM.test(s) ? 3 : 0) + (FILE.test(u.pathname) && STRONG.test(s) ? 5 : 0);
+      const score = base + (STRONG.test(s) ? 10 : 0) + (INFO.test(s) ? 4 : 0) + (MEDIUM.test(s) ? 3 : 0) + (FILE.test(u.pathname) && STRONG.test(s) ? 5 : 0) - (NEWS.test(u.pathname) ? 9 : 0);
       if (score < 3) return;
       const prev = cand.get(key);
       if (!prev || prev.score < score) cand.set(key, { score, label });
@@ -201,30 +207,40 @@ async function checkOne(browser, row) {
     const mediumPages = ordered.filter(([u, c]) => c.score < 10 && !FILE.test(new URL(u).pathname)).slice(0, 6);
     log.steps.push(`ссылок-кандидатов: сильных ${strongPages.length + strongFiles.length}, прочих ${mediumPages.length}`);
 
+    const homeSig = homeText.replace(/\s+/g, " ").slice(0, 1500);
+    const browserText = async (url) => {
+      const r = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20000 });
+      if (!r || r.status() >= 400) { if (r && ![404, 410].includes(r.status())) failedUrls.add(url); return null; }
+      await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
+      const fin = new URL(page.url());
+      if (fin.pathname === "/" || fin.pathname === "") return null; // увело на главную — такой страницы нет
+      const more = await page.evaluate(() => [...document.querySelectorAll("a[href]")].map((a) => [a.innerText || "", a.href])).catch(() => []);
+      for (const [l, h] of more) if (FILE.test(h) && STRONG.test(`${l} ${h}`)) extraFiles.add(h);
+      return await page.evaluate(() => { const c = document.body?.cloneNode(true); if (!c) return ""; c.querySelectorAll("script,style,noscript,svg").forEach((n) => n.remove()); return `${document.body.innerText} ${c.textContent}`; }).catch(() => "");
+    };
     const visitPage = async (url) => {
       try {
-        // сначала быстро без браузера; если страница пустая (сайт на JS) — открываем браузером
-        const raw = await fetchRaw(url, 15000);
-        if (!raw.ok) return;
-        const k = kindOf(raw.url, raw.type);
-        if (k) return await visitFileBuf(raw, url);
-        let text = htmlText(decode(raw.buf, raw.type));
-        if (text.length < 500) {
-          await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20000 });
-          await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
-          text = await page.evaluate(() => { const c = document.body?.cloneNode(true); if (!c) return ""; c.querySelectorAll("script,style,noscript,svg").forEach((n) => n.remove()); return c.textContent; }).catch(() => "");
-          // ссылки на файлы со страницы раздела
-          const more = await page.evaluate(() => [...document.querySelectorAll("a[href]")].map((a) => [a.innerText || "", a.href])).catch(() => []);
-          for (const [l, h] of more) if (FILE.test(h) && STRONG.test(`${l} ${h}`)) extraFiles.add(h);
-        } else {
-          for (const m of decode(raw.buf, raw.type).matchAll(/<a[^>]+href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]{0,200}?)<\/a>/gi)) {
+        // сначала быстро без браузера; если сайт отказал или страница собрана скриптами — открываем браузером
+        let raw = null;
+        try { raw = await fetchRaw(url, 15000); } catch { /* ниже браузером */ }
+        if (raw?.ok && kindOf(raw.url, raw.type)) return await visitFileBuf(raw, url);
+        if (raw && [404, 410].includes(raw.status)) return;
+        let text = "";
+        if (raw?.ok) {
+          const finPath = new URL(raw.url).pathname;
+          if (finPath === "/" || finPath === "") return;
+          const html = decode(raw.buf, raw.type);
+          text = htmlText(html);
+          for (const m of html.matchAll(/<a[^>]+href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]{0,200}?)<\/a>/gi)) {
             const label = htmlText(m[2]);
             if (FILE.test(m[1]) && STRONG.test(`${label} ${m[1]}`)) { try { extraFiles.add(new URL(m[1], raw.url).href); } catch { /* */ } }
           }
         }
+        if (!raw?.ok || text.length < 500) text = (await browserText(url)) ?? "";
+        if (!text || text.replace(/\s+/g, " ").slice(0, 1500) === homeSig) return; // та же главная под другим адресом
         log.pages.push(url);
         return consider(text, url);
-      } catch (e) { log.errors.push(`${url}: ${String(e.message).split("\n")[0].slice(0, 80)}`); }
+      } catch (e) { failedUrls.add(url); log.errors.push(`${url}: ${String(e.message).split("\n")[0].slice(0, 80)}`); }
     };
     const visitFileBuf = async (raw, url) => {
       const k = kindOf(raw.url, raw.type);
@@ -236,10 +252,16 @@ async function checkOne(browser, row) {
       } catch (e) { log.errors.push(`файл ${url}: ${String(e.message).slice(0, 80)}`); }
     };
     const visitFile = async (url) => {
-      try { const raw = await fetchRaw(url, 30000); if (raw.ok) return await visitFileBuf(raw, url); }
-      catch (e) { log.errors.push(`файл ${url}: ${String(e.message).split("\n")[0].slice(0, 80)}`); }
+      try {
+        const raw = await fetchRaw(url, 30000);
+        if (raw.ok) return await visitFileBuf(raw, url);
+        if (![404, 410].includes(raw.status)) failedUrls.add(url);
+        log.errors.push(`файл ${url}: ответ ${raw.status}`);
+      }
+      catch (e) { failedUrls.add(url); log.errors.push(`файл ${url}: ${String(e.message).split("\n")[0].slice(0, 80)}`); }
     };
     const extraFiles = new Set();
+    const failedUrls = new Set();
 
     for (const [u] of strongPages) if (await visitPage(u)) return { state: "found", log, best };
     log.steps.push("страницы об ИТ-деятельности");
@@ -250,6 +272,9 @@ async function checkOne(browser, row) {
     for (const u of [...extraFiles].slice(0, 6)) if (!log.files.includes(u) && await visitFile(u)) return { state: "found", log, best };
     log.steps.push("страницы о компании, реквизиты, документы, контакты");
     if (best) return { state: "found", log, best };
+    // страница об аккредитации есть, но не открылась — «кодов нет» сказать нельзя
+    const strongFailed = [...strongPages.map(([u]) => u), ...strongFiles.map(([u]) => u)].filter((u) => failedUrls.has(u) && !log.pages.includes(u));
+    if (strongFailed.length && !strongPages.some(([u]) => log.pages.includes(u))) return { state: "failed", reason: "страница об ИТ-деятельности не открылась", log };
     return { state: "none", log };
   } finally {
     await ctx.close().catch(() => {});
@@ -296,7 +321,7 @@ async function save(row, res) {
 
 const list = await selectCompanies();
 console.log(`Режим ${MODE}${DRY ? " (пробный, без записи)" : ""}, задание ${SHARD + 1}/${SHARDS}: компаний ${list.length}`);
-const browser = await chromium.launch({ args: ["--ignore-certificate-errors"] });
+const browser = await chromium.launch({ args: ["--ignore-certificate-errors"], executablePath: process.env.CHROME_PATH || undefined });
 const stat = {}, how = {};
 let done = 0;
 const queue = [...list];
@@ -304,7 +329,7 @@ await Promise.all(Array.from({ length: CONCURRENCY }, async () => {
   for (let row; (row = queue.shift()); ) {
     let res;
     try {
-      res = await Promise.race([checkOne(browser, row), new Promise((_, rej) => setTimeout(() => rej(new Error("таймаут 180 с")), 180000))]);
+      res = await Promise.race([checkOne(browser, row), new Promise((_, rej) => setTimeout(() => rej(new Error("таймаут 240 с")), 240000))]);
     } catch (e) {
       res = { state: "failed", reason: String(e.message).slice(0, 120), log: { v: VERSION, at: new Date().toISOString(), steps: [], pages: [], files: [], errors: [] } };
     }
@@ -322,3 +347,4 @@ const summary = `Проверено ${done}. Найдены коды: ${stat.fou
   `кодов нет после всех способов: ${stat.none ?? 0}; коды на неподтверждённом сайте: ${stat.untrusted ?? 0}; проверить не удалось: ${stat.failed ?? 0}.`;
 console.log(summary);
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Задание ${SHARD + 1}/${SHARDS}\n${summary}\n`);
+process.exit(0);
