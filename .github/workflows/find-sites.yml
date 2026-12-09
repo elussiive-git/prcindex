@@ -10,7 +10,7 @@ on:
         description: "Порядок: inn (вперемешку, для пробы) или headcount (сначала крупные)"
         default: "inn"
       yandex:
-        description: "Проверить адреса из поиска Яндекса: имя файла в scripts/collector/data/yandex (без .json); пусто — обычный поиск"
+        description: "Проверить адреса из поиска Яндекса: имя файла в хранилище candidate-logos/_yandex (без .json); пусто — обычный поиск"
         default: ""
 
 concurrency:

@@ -7,7 +7,6 @@
 // Если ИНН на сайте не нашёлся, адрес сохраняется только как кандидат в collect_log.site_candidates (в website не пишем).
 //
 // Переменные окружения: SUPABASE_URL, SUPABASE_SECRET_KEY, LIMIT (0 = все), SHARD, SHARDS, ORDER = inn | headcount
-import { readFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
 
 const FINDER = "site-finder-v3";
@@ -241,10 +240,16 @@ async function findOne(row) {
 }
 
 // ---------- адреса из поиска Яндекса (собраны в браузере владельца) ----------
-// YANDEX_FILE = имя файла в data/yandex (без .json): {"<ИНН>": ["host1", "host2", ...]}.
+// YANDEX_FILE = имя файла в закрытом хранилище candidate-logos/_yandex (без .json): {"<ИНН>": ["host1", "host2", ...]}.
+// Файл загружает скрипт в браузере владельца; содержимое в журнал не выводим.
 // Проверяем только эти адреса, тем же правилом: сайт принимается, если на нём есть ИНН компании.
 const YFILE = env("YANDEX_FILE", "");
-const YHOSTS = YFILE ? JSON.parse(readFileSync(new URL(`./data/yandex/${YFILE}.json`, import.meta.url), "utf8")) : null;
+let YHOSTS = null;
+if (YFILE) {
+  const { data, error } = await db.storage.from("candidate-logos").download(`_yandex/${YFILE}.json`);
+  if (error) throw error;
+  YHOSTS = JSON.parse(await data.text());
+}
 async function findYandex(row) {
   const brand = brandOf(row.name || "");
   const tried = [];
