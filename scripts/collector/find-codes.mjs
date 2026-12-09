@@ -211,9 +211,9 @@ async function checkOne(browser, row) {
       const prev = cand.get(key);
       if (!prev || prev.score < score) cand.set(key, { score, label });
     };
-    for (const [label, href] of links) add(href, label, 0);
+    for (const [label, href] of links) add(href, label, 1); // настоящие ссылки сайта — выше типовых адресов
     for (const u of fromSitemap) add(u, "", 0);
-    for (const p of PATHS) add(home.origin + p, "", 1);
+    for (const p of PATHS) add(home.origin + p, "", 0);
     const ordered = [...cand.entries()].sort((a, b) => b[1].score - a[1].score);
     const strongPages = ordered.filter(([u, c]) => c.score >= 10 && !FILE.test(new URL(u).pathname)).slice(0, 10);
     const strongFiles = ordered.filter(([u, c]) => c.score >= 10 && FILE.test(new URL(u).pathname)).slice(0, 6);
@@ -244,8 +244,8 @@ async function checkOne(browser, row) {
           if (finPath === "/" || finPath === "") return;
           const html = decode(raw.buf, raw.type);
           text = htmlText(html);
-          for (const m of html.matchAll(/<a[^>]+href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]{0,200}?)<\/a>/gi)) {
-            const label = htmlText(m[2]);
+          for (const m of html.matchAll(/<a\b[^>]*?href\s*=\s*["']([^"'#]+)["'][^>]*>([\s\S]{0,600})/gi)) {
+            const label = htmlText(m[2].split(/<\/a>/i)[0]).slice(0, 200);
             if (STRONG.test(`${label} ${m[1]}`)) { try { const u = new URL(m[1], raw.url).href; (FILE.test(m[1]) ? extraFiles : extraPages).add(u); } catch { /* */ } }
           }
         }
@@ -287,6 +287,11 @@ async function checkOne(browser, row) {
     for (const u of [...extraFiles].slice(0, 6)) if (!log.files.includes(u) && await visitFile(u)) return { state: "found", log, best };
     log.steps.push("файлы PDF/DOC");
     for (const [u] of mediumPages) if (await visitPage(u)) return { state: "found", log, best };
+    // ссылки об аккредитации, найденные на страницах «О компании», «Документы» и т. п.
+    for (const [u] of mediumPages) seenPage.add(u);
+    for (const u of second) seenPage.add(u);
+    const third = [...extraPages].filter((u) => { try { const x = new URL(u); return registrable(x.host) === site && !seenPage.has(x.href) && !NEWS.test(x.pathname); } catch { return false; } }).slice(0, 6);
+    for (const u of third) if (await visitPage(u)) return { state: "found", log, best };
     for (const u of [...extraFiles].slice(0, 6)) if (!log.files.includes(u) && await visitFile(u)) return { state: "found", log, best };
     log.steps.push("страницы о компании, реквизиты, документы, контакты");
     if (best) return { state: "found", log, best };
