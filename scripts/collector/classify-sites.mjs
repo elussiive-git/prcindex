@@ -87,6 +87,14 @@ function score(text) {
   }
   return res;
 }
+// для неофициального сегмента (кодов нет) правило мягче: лидер с хотя бы одним сильным признаком, отрыв от второго ≥ 1
+function pickLoose(scores) {
+  const arr = Object.entries(scores).sort((a, b) => b[1].sc - a[1].sc);
+  if (!arr.length) return null;
+  const [top, second] = arr;
+  if (top[1].strong > 0 && top[1].sc - (second?.[1].sc ?? 0) >= 1) return { segment: top[0], hits: top[1].hits, runner: second?.[0] ?? null };
+  return null;
+}
 function pick(scores, allowed) {
   const arr = Object.entries(scores).filter(([seg]) => !allowed || allowed.includes(seg)).sort((a, b) => b[1].sc - a[1].sc);
   if (!arr.length) return null;
@@ -123,7 +131,7 @@ async function one(r) {
   const codeSegs = [...new Set((r.it_codes ?? []).filter((c) => c !== "1.01" && c !== "2.01").map((c) => SEG[c]).filter(Boolean))];
   const hasCodes = Boolean(r.it_codes?.length);
   if (hasCodes && codeSegs.length < 2) { stat.left++; return; }
-  const res = hasCodes ? pick(sc, codeSegs) : pick(sc);
+  const res = hasCodes ? pick(sc, codeSegs) : (pick(sc) ?? pickLoose(sc));
   const source = hasCodes ? "codes" : "description";
   if (!res) { stat.left++; return; }
   stat[source === "codes" ? "byCodes" : "byText"]++;
