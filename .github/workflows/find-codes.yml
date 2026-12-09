@@ -19,6 +19,9 @@ on:
       dry:
         description: "1 — пробный прогон без записи в базу"
         default: "0"
+      verbose:
+        description: "1 — подробный журнал (страницы и файлы)"
+        default: "0"
 
 concurrency:
   group: find-codes
@@ -50,6 +53,7 @@ jobs:
           LIMIT: ${{ inputs.limit }}
           INNS: ${{ inputs.inns }}
           DRY: ${{ inputs.dry }}
+          VERBOSE: ${{ inputs.verbose }}
           SHARD: ${{ matrix.shard }}
           SHARDS: 6
           CONCURRENCY: 4

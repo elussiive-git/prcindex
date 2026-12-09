@@ -312,7 +312,8 @@ await Promise.all(Array.from({ length: CONCURRENCY }, async () => {
       const c = await save(row, res);
       stat[c.state] = (stat[c.state] ?? 0) + 1;
       if (c.how) how[c.how] = (how[c.how] ?? 0) + 1;
-      console.log(`${++done}/${list.length} ${row.inn} ${c.state}${c.how ? ` (${c.how})` : ""}${c.codes ? " " + c.codes.join(",") : ""}${c.reason ? " — " + c.reason : ""}`);
+      console.log(`${++done}/${list.length} ${row.inn} ${c.state}${c.how ? ` (${c.how})` : ""}${c.codes ? " " + c.codes.join(",") : ""}${c.reason ? " — " + c.reason : ""} | ${row.site_final_url || row.website}`);
+      if (env("VERBOSE", "") === "1") console.log(`   шаги: ${c.steps.join("; ")}\n   страницы: ${c.pages.join(" ")}\n   файлы: ${c.files.join(" ")}${c.url ? `\n   найдено: ${c.url}` : ""}`);
     } catch (e) { done++; console.log(`${row.inn} ошибка записи: ${e.message}`); }
   }
 }));
