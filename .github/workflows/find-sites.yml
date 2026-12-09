@@ -9,6 +9,9 @@ on:
       order:
         description: "Порядок: inn (вперемешку, для пробы) или headcount (сначала крупные)"
         default: "inn"
+      yandex:
+        description: "Проверить адреса из поиска Яндекса: имя файла в scripts/collector/data/yandex (без .json); пусто — обычный поиск"
+        default: ""
 
 concurrency:
   group: find-sites
@@ -37,6 +40,7 @@ jobs:
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           LIMIT: ${{ inputs.limit }}
           ORDER: ${{ inputs.order }}
+          YANDEX_FILE: ${{ inputs.yandex }}
           SHARD: ${{ matrix.shard }}
           SHARDS: 3
           CONCURRENCY: 4

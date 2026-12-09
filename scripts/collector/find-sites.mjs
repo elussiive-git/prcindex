@@ -7,6 +7,7 @@
 // Если ИНН на сайте не нашёлся, адрес сохраняется только как кандидат в collect_log.site_candidates (в website не пишем).
 //
 // Переменные окружения: SUPABASE_URL, SUPABASE_SECRET_KEY, LIMIT (0 = все), SHARD, SHARDS, ORDER = inn | headcount
+import { readFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
 
 const FINDER = "site-finder-v3";
@@ -239,8 +240,38 @@ async function findOne(row) {
   return { brand, found, tried, candidates };
 }
 
+// ---------- адреса из поиска Яндекса (собраны в браузере владельца) ----------
+// YANDEX_FILE = имя файла в data/yandex (без .json): {"<ИНН>": ["host1", "host2", ...]}.
+// Проверяем только эти адреса, тем же правилом: сайт принимается, если на нём есть ИНН компании.
+const YFILE = env("YANDEX_FILE", "");
+const YHOSTS = YFILE ? JSON.parse(readFileSync(new URL(`./data/yandex/${YFILE}.json`, import.meta.url), "utf8")) : null;
+async function findYandex(row) {
+  const brand = brandOf(row.name || "");
+  const tried = [];
+  const candidates = [];
+  let found = null;
+  for (const host of YHOSTS[row.inn] ?? []) {
+    if (/(hh\.ru|vk\.com|t\.me|facebook|instagram|linkedin|ok\.ru|youtube|tilda\.ws|wixsite|github\.com)/i.test(host)) continue;
+    const r = await checkSite(`https://${host}`, row.inn);
+    tried.push({ host, via: "yandex", status: r.status, ...(r.otherInn ? { otherInn: r.otherInn } : {}) });
+    if (r.status === "ok") { found = { url: r.finalUrl, host: new URL(r.finalUrl).host.replace(/^www\./, ""), via: "yandex", page: r.page }; break; }
+    if (r.status === "no_inn" && tried.length === 1) candidates.push({ url: r.finalUrl, via: "yandex" });
+  }
+  return { brand, found, tried, candidates };
+}
+
 // ---------- выбор компаний и запуск ----------
 async function selectCompanies() {
+  if (YHOSTS) {
+    const inns = Object.keys(YHOSTS).filter((i) => (YHOSTS[i] ?? []).length);
+    const out = [];
+    for (let i = 0; i < inns.length; i += 200) {
+      const { data, error } = await db.from("registry_companies").select("inn,name,headcount,collect_log").is("website", null).in("inn", inns.slice(i, i + 200));
+      if (error) throw error;
+      out.push(...data);
+    }
+    return out.filter((r) => Number(BigInt(r.inn) % BigInt(SHARDS)) === SHARD);
+  }
   const out = [];
   for (let from = 0; ; from += 1000) {
     const { data, error } = await db.from("registry_companies").select("inn,name,headcount,collect_log")
@@ -258,20 +289,22 @@ async function selectCompanies() {
 
 const list = await selectCompanies();
 console.log(`Поиск сайтов, задание ${SHARD + 1}/${SHARDS}: компаний ${list.length}`);
-const stat = { hh: 0, guess: 0, bing: 0, none: 0, candidates: 0, errors: 0 };
+const stat = { hh: 0, guess: 0, bing: 0, yandex: 0, none: 0, candidates: 0, errors: 0 };
 let done = 0;
 const queue = [...list];
 async function worker() {
   for (let row; (row = queue.shift()); ) {
     try {
-      const r = await findOne(row);
-      const log = { ...(row.collect_log ?? {}), finder: FINDER, finder_at: new Date().toISOString(), brand: r.brand, tried: r.tried.slice(0, 30) };
+      const r = YHOSTS ? await findYandex(row) : await findOne(row);
+      const log = YHOSTS
+        ? { ...(row.collect_log ?? {}), yandex: { file: YFILE, at: new Date().toISOString(), tried: r.tried } }
+        : { ...(row.collect_log ?? {}), finder: FINDER, finder_at: new Date().toISOString(), brand: r.brand, tried: r.tried.slice(0, 30) };
       const patch = { collect_log: log, updated_at: new Date().toISOString() };
       if (r.found) {
         stat[r.found.via]++;
         patch.website = r.found.url;
         patch.domain = r.found.host;
-        patch.site_note = `Сайт найден автоматически (${{ hh: "через hh.ru", guess: "по названию", bing: "через поиск Bing" }[r.found.via]}), ИНН на сайте совпал: ${r.found.page}`;
+        patch.site_note = `Сайт найден автоматически (${{ hh: "через hh.ru", guess: "по названию", bing: "через поиск Bing", yandex: "через поиск Яндекса" }[r.found.via]}), ИНН на сайте совпал: ${r.found.page}`;
         log.found = { via: r.found.via, url: r.found.url, page: r.found.page, hh: r.found.hh ?? null };
       } else {
         stat.none++;
@@ -289,4 +322,4 @@ async function worker() {
 await Promise.all(Array.from({ length: Number(env("CONCURRENCY", "4")) }, worker));
 console.log(`hh.ru: успешных запросов ${hhState.ok}, неудачных ${hhState.fail}${hhState.lastError ? `, последняя ошибка: ${hhState.lastError}` : ""}`);
 console.log(`Bing: ответов ${bingState.ok}, ошибок ${bingState.fail}, блокировок ${bingState.blocked}`);
-console.log(`Итог: ${list.length} компаний. Найдено через hh.ru — ${stat.hh}, по названию — ${stat.guess}, через Bing — ${stat.bing}, не найдено — ${stat.none} (из них есть кандидат без ИНН — ${stat.candidates}), ошибок ${stat.errors}.`);
+console.log(`Итог: ${list.length} компаний. Найдено через hh.ru — ${stat.hh}, по названию — ${stat.guess}, через Bing — ${stat.bing}, через Яндекс — ${stat.yandex}, не найдено — ${stat.none} (из них есть кандидат без ИНН — ${stat.candidates}), ошибок ${stat.errors}.`);
