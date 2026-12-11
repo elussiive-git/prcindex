@@ -72,6 +72,10 @@ async function selectCompanies() {
     // ИНН на сайте совпал, но логотип не найден — повтор нынешней версией сборщика
     rows = await pageAll(() => base().eq("logo_status", "needs_search").eq("site_status", "ok").order("headcount", { ascending: false, nullsFirst: false }).order("inn"));
     if (LIMIT > 0) rows = rows.slice(0, LIMIT);
+  } else if (MODE === "found") {
+    // сайты, найденные поиском (Яндекс), с которых сборщик ещё не собирал логотип и коды
+    rows = await pageAll(() => db.from("registry_companies").select(COLS).not("website", "is", null).ilike("site_note", "%поиск%Яндекса%").is("site_final_url", null).order("headcount", { ascending: false, nullsFirst: false }).order("inn"));
+    if (LIMIT > 0) rows = rows.slice(0, LIMIT);
   } else if (MODE === "recheck") {
     rows = await pageAll(() => base().or(`site_status.in.(${RECHECK.join(",")}),logo_flags.cs.{rejected},and(site_status.is.null,collect_log->>collector.eq.${COLLECTOR})`).order("headcount", { ascending: false, nullsFirst: false }).order("inn"));
   } else {

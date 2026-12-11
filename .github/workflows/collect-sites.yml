@@ -8,7 +8,7 @@ on:
       mode:
         description: "Что собирать: top — первые LIMIT по численности; remaining — все ещё не пройденные браузером; recheck — очередь «Перепроверка»; inns — список ИНН"
         type: choice
-        options: [top, remaining, recheck, inns, nologo, strict]
+        options: [top, remaining, recheck, inns, nologo, strict, found]
         default: top
       limit:
         description: "Сколько компаний (для top / remaining; пусто = все)"
