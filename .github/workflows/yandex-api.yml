@@ -1,6 +1,9 @@
 name: Поиск сайтов через Yandex Search API (ночью)
 # Ночью по Москве (00:00–07:59 = 21:00–04:59 UTC) запросы дешевле: 360 ₽ за 1000. Оплата — из гранта.
 on:
+  # пробный запуск сам: 21:15 UTC 13 декабря = 00:15 по Москве = 02:15 по Екатеринбургу
+  schedule:
+    - cron: "15 21 13 12 *"
   workflow_dispatch:
     inputs:
       limit:
@@ -38,8 +41,8 @@ jobs:
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           YANDEX_SEARCH_KEY: ${{ secrets.YANDEX_SEARCH_KEY }}
           YANDEX_FOLDER_ID: ${{ secrets.YANDEX_FOLDER_ID || 'b1grggnbpskolorfojv4' }}
-          LIMIT: ${{ inputs.limit }}
-          ORDER: ${{ inputs.order }}
+          LIMIT: ${{ inputs.limit || '1000' }}
+          ORDER: ${{ inputs.order || 'headcount' }}
           NAME: ${{ steps.n.outputs.name }}
         run: node yandex-api.mjs
   verify:
