@@ -1,0 +1,67 @@
+// Поиск сайтов через официальный Yandex Search API (v2): запрос «ИНН <номер>» для компаний без сайта.
+// Собираем адреса из выдачи (кроме справочников), сохраняем файл в закрытое хранилище candidate-logos/_yandex/<имя>.json.
+// Дальше find-sites.mjs (YANDEX_FILE=<имя>) проверяет каждый адрес: сайт принимается, только если на нём есть ИНН компании.
+// Бесплатно: 1000 запросов в месяц, только ночью по Москве (00:00–07:59). LIMIT по умолчанию 950 — с запасом.
+// Переменные: SUPABASE_URL, SUPABASE_SECRET_KEY, YANDEX_SEARCH_KEY, YANDEX_FOLDER_ID, LIMIT, ORDER (headcount | inn), NAME
+import { createClient } from "@supabase/supabase-js";
+
+const env = (k, d) => process.env[k] ?? d;
+const LIMIT = Number(env("LIMIT", "950"));
+const ORDER = env("ORDER", "headcount");
+const NAME = env("NAME", `api-${new Date().toISOString().slice(0, 10)}`);
+const KEY = env("YANDEX_SEARCH_KEY"), FOLDER = env("YANDEX_FOLDER_ID");
+const db = createClient(env("SUPABASE_URL"), env("SUPABASE_SECRET_KEY"), { auth: { persistSession: false } });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// справочники и площадки — не сайты компаний
+const SKIP = /(yandex|ya\.ru|rusprofile|list-org|checko|zachestnyibiznes|sbis|saby|kontur|focus|audit-it|e-ecolog|vbankcenter|spark-interfax|ofdata|egrul|nalog|gosuslugi|tadviser|hh\.ru|superjob|habr|vk\.com|t\.me|youtube|wiki|2gis|google|bing|avito|zoon|yell|orgpage|spravker|cataloxy|rbc\.ru|github|linkedin|facebook|instagram|ok\.ru|dzen|pikabu|reestr|digital\.gov|torgi|zakupki|b2b-center|tender|bankrot|fedresurs|arbitr|sudact|tochka|sravni|b2b\.house|klerk|credinform|vbr\.ru|companium|1prime|datanewton|banki\.ru|skrin|reputation\.ru|licexpert|otc\.ru|prima-inform|star-pro|bik-info|innproverka|statinfo|vsekompanii|kartoteka|synapsenet|prozrachno|moe-delo|tinkoff|tbank|sberbank|alfabank|vtb|rosstat|clearspending|testfirm|kompass|rejting|contact-vc|ogrn|egrul|rekvizit|kompanii|spravk|firmy|orgs|companies|sbis|checkperson|nalogia|msp\.ru|vypiska)/i;
+
+async function search(inn) {
+  const body = {
+    query: { searchType: "SEARCH_TYPE_RU", queryText: `ИНН ${inn}`, familyMode: "FAMILY_MODE_NONE", fixTypoMode: "FIX_TYPO_MODE_OFF" },
+    groupSpec: { groupMode: "GROUP_MODE_FLAT", groupsOnPage: "50", docsInGroup: "1" },
+    region: "225", l10N: "LOCALIZATION_RU", folderId: FOLDER, responseFormat: "FORMAT_XML",
+  };
+  for (let a = 0; a < 3; a++) {
+    const r = await fetch("https://searchapi.api.cloud.yandex.net/v2/web/search", {
+      method: "POST", headers: { Authorization: `Api-Key ${KEY}`, "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    if (r.status === 429 || r.status >= 500) { await sleep(3000 * (a + 1)); continue; }
+    const j = await r.json();
+    if (!r.ok) throw new Error(`${r.status} ${JSON.stringify(j).slice(0, 200)}`);
+    const xml = Buffer.from(j.rawData ?? "", "base64").toString("utf8");
+    const hosts = [];
+    for (const m of xml.matchAll(/<url>([^<]+)<\/url>/g)) {
+      try { const h = new URL(m[1]).host.replace(/^www\./, ""); if (!SKIP.test(h) && !hosts.includes(h)) hosts.push(h); } catch {}
+    }
+    return hosts.slice(0, 6);
+  }
+  throw new Error("нет ответа после 3 попыток");
+}
+
+const rows = [];
+for (let from = 0; rows.length < LIMIT; from += 1000) {
+  const { data, error } = await db.from("registry_companies").select("inn,collect_log").is("website", null)
+    .order(ORDER === "headcount" ? "headcount" : "inn", { ascending: ORDER !== "headcount", nullsFirst: false }).order("inn").range(from, from + 999);
+  if (error) throw error;
+  // уже искали через API — пропускаем
+  rows.push(...data.filter((r) => !r.collect_log?.yandex_api));
+  if (data.length < 1000) break;
+}
+const list = rows.slice(0, LIMIT);
+console.log(`Запросов к Search API: ${list.length}`);
+const out = {}; let ok = 0, withHosts = 0, errors = 0, lastErr = "";
+for (const r of list) {
+  try { const h = await search(r.inn); out[r.inn] = h; ok++; if (h.length) withHosts++; }
+  catch (e) { errors++; lastErr = String(e.message ?? e); if (errors >= 5 && ok === 0) break; }
+  await sleep(250);
+}
+const { error } = await db.storage.from("candidate-logos").upload(`_yandex/${NAME}.json`, JSON.stringify(out), { upsert: true, contentType: "application/json" });
+if (error) throw error;
+// отметка «искали через API», чтобы не тратить запросы повторно
+for (const inn of Object.keys(out)) {
+  const row = list.find((x) => x.inn === inn);
+  await db.from("registry_companies").update({ collect_log: { ...(row.collect_log ?? {}), yandex_api: { at: new Date().toISOString(), file: NAME, hosts: out[inn].length } } }).eq("inn", inn);
+}
+console.log(`Итог: ответов ${ok}, с адресами-кандидатами ${withHosts}, ошибок ${errors}${lastErr ? ` (последняя: ${lastErr.slice(0, 200)})` : ""}. Файл: _yandex/${NAME}.json`);
+if (!ok) process.exit(1);

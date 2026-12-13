@@ -1,0 +1,71 @@
+name: Поиск сайтов через Yandex Search API (ночью)
+# Бесплатно 1000 запросов в месяц только ночью по Москве (00:00–07:59 = 21:00–04:59 UTC).
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Сколько компаний (≤ 950 — в пределах бесплатного лимита)"
+        default: "950"
+      order:
+        description: "headcount (сначала крупные) или inn (вперемешку)"
+        default: "headcount"
+concurrency:
+  group: find-sites
+  cancel-in-progress: false
+jobs:
+  search:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      name: ${{ steps.n.outputs.name }}
+    defaults:
+      run:
+        working-directory: scripts/collector
+    steps:
+      - name: Проверка времени (только ночь по Москве)
+        run: |
+          h=$(TZ=Europe/Moscow date +%H); echo "Москва: $h ч"
+          if [ "$h" -ge 8 ]; then echo "Сейчас не ночь по Москве — бесплатный лимит не действует, запуск остановлен."; exit 1; fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund @supabase/supabase-js
+      - id: n
+        run: echo "name=api-$(date -u +%Y%m%d-%H%M)" >> "$GITHUB_OUTPUT"
+      - env:
+          SUPABASE_URL: https://llhgagharnhyylbrcxwm.supabase.co
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          YANDEX_SEARCH_KEY: ${{ secrets.YANDEX_SEARCH_KEY }}
+          YANDEX_FOLDER_ID: ${{ secrets.YANDEX_FOLDER_ID || 'b1g531ekbb6l62per45m' }}
+          LIMIT: ${{ inputs.limit }}
+          ORDER: ${{ inputs.order }}
+          NAME: ${{ steps.n.outputs.name }}
+        run: node yandex-api.mjs
+  verify:
+    needs: search
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    defaults:
+      run:
+        working-directory: scripts/collector
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund @supabase/supabase-js
+      - name: Проверка ИНН на найденных сайтах
+        env:
+          SUPABASE_URL: https://llhgagharnhyylbrcxwm.supabase.co
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          YANDEX_FILE: ${{ needs.search.outputs.name }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: 3
+          CONCURRENCY: 4
+          NODE_TLS_REJECT_UNAUTHORIZED: "0"
+        run: node find-sites.mjs
