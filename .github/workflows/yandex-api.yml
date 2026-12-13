@@ -72,3 +72,18 @@ jobs:
           CONCURRENCY: 4
           NODE_TLS_REJECT_UNAUTHORIZED: "0"
         run: node find-sites.mjs
+  # После проверки ИНН — сразу логотипы и коды Минцифры с новых сайтов (бесплатно, на серверах GitHub; запросов к Яндексу нет)
+  next:
+    needs: verify
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Запустить сбор логотипов и кодов Минцифры
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X POST repos/${{ github.repository }}/actions/workflows/collect-sites.yml/dispatches -f ref=main -f 'inputs[mode]=remaining' -f 'inputs[limit]='
+          gh api -X POST repos/${{ github.repository }}/actions/workflows/find-codes.yml/dispatches -f ref=main -f 'inputs[mode]=missing'
+          echo "Запущены: сбор логотипов (remaining) и поиск кодов Минцифры (missing)"
