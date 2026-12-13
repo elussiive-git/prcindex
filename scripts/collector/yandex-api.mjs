@@ -48,14 +48,26 @@ for (let from = 0; rows.length < LIMIT; from += 1000) {
   rows.push(...data.filter((r) => !r.collect_log?.yandex_api));
   if (data.length < 1000) break;
 }
-const list = rows.slice(0, LIMIT);
+// ЖЁСТКИЙ ПОТОЛОК: всего не больше CAP запросов за всё время (грант 4 000 ₽, ночью 360 ₽ за 1000 → 10 000 ≈ 3 600 ₽).
+// Счётчик хранится в candidate-logos/_yandex/_usage.json; при достижении потолка скрипт ничего не запрашивает.
+const CAP = 10000;
+let used = 0;
+{ const { data } = await db.storage.from("candidate-logos").download("_yandex/_usage.json"); if (data) used = JSON.parse(await data.text()).total ?? 0; }
+const allowed = Math.max(0, CAP - used);
+console.log(`Израсходовано запросов всего: ${used} из ${CAP}; можно ещё: ${allowed}`);
+const list = rows.slice(0, Math.min(LIMIT, allowed));
+if (!list.length) { console.log("Потолок достигнут — запросов не делаем."); process.exit(0); }
+let spent = 0;
+const saveUsage = async () => db.storage.from("candidate-logos").upload("_yandex/_usage.json", JSON.stringify({ total: used + spent, at: new Date().toISOString() }), { upsert: true, contentType: "application/json" });
 console.log(`Запросов к Search API: ${list.length}`);
 const out = {}; let ok = 0, withHosts = 0, errors = 0, lastErr = "";
 for (const r of list) {
+  spent++;
   try { const h = await search(r.inn); out[r.inn] = h; ok++; if (h.length) withHosts++; }
   catch (e) { errors++; lastErr = String(e.message ?? e); if (errors >= 5 && ok === 0) break; }
   await sleep(250);
 }
+await saveUsage();
 const { error } = await db.storage.from("candidate-logos").upload(`_yandex/${NAME}.json`, JSON.stringify(out), { upsert: true, contentType: "application/json" });
 if (error) throw error;
 // отметка «искали через API», чтобы не тратить запросы повторно
