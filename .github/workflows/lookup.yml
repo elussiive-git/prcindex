@@ -1,0 +1,24 @@
+name: Поиск компаний по списку ИНН (только чтение)
+on:
+  workflow_dispatch:
+    inputs:
+      inns:
+        description: "ИНН через запятую"
+        required: true
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          SUPABASE_URL: https://llhgagharnhyylbrcxwm.supabase.co
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          INNS: ${{ inputs.inns }}
+        run: |
+          python3 - <<'PY'
+          import os, json, urllib.request
+          u, k = os.environ["SUPABASE_URL"], os.environ["SUPABASE_SECRET_KEY"]
+          inns = ",".join(i.strip() for i in os.environ["INNS"].split(",") if i.strip().isdigit())
+          req = urllib.request.Request(f"{u}/rest/v1/registry_companies?select=inn,website,site_status,logo_status&inn=in.({inns})", headers={"apikey": k, "Authorization": f"Bearer {k}"})
+          for r in json.loads(urllib.request.urlopen(req).read()):
+              print("ROW", r["inn"], r.get("website") or "-", r.get("site_status") or "-", r.get("logo_status") or "-")
+          PY
