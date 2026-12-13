@@ -33,7 +33,32 @@ def inns():
         off += 1000
 
 
+def exists(url):
+    try:
+        r = urllib.request.urlopen(urllib.request.Request(url, headers=UA, method="HEAD"), timeout=30)
+        return r.status == 200
+    except Exception:
+        return False
+
+
 def find_zip():
+    # страницы nalog.gov.ru закрыты для серверов GitHub, а файлы на file.nalog.ru — нет:
+    # перебираем возможные имена архивов от свежих к старым
+    base = f"https://file.nalog.ru/opendata/{DATASET}/"
+    structs = ["12052026", "10062025"] if SET == "rsmp" else ["20180110", "20230425", "20200408", "20190924", "20200410"]
+    days = ["10"] if SET == "rsmp" else ["25", "01", "10", "15"]
+    for y in (2026, 2025):
+        for m in range(12, 0, -1):
+            for d in days:
+                date = f"{d}{m:02d}{y}" if SET == "rsmp" else f"{y}{m:02d}{d}"
+                for s in structs:
+                    u = f"{base}data-{date}-structure-{s}.zip"
+                    if exists(u):
+                        return u
+    return find_zip_pages()
+
+
+def find_zip_pages():
     pat = re.compile(rf"https?://file\.nalog\.ru/opendata/{re.escape(DATASET)}/data-(\d+)-structure-(\d+)\.zip")
     for page in (f"https://www.nalog.gov.ru/opendata/{DATASET}/",
                  f"https://www.nalog.gov.ru/opendata/{DATASET}/meta.csv",

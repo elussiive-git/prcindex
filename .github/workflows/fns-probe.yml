@@ -28,6 +28,7 @@ jobs:
     steps:
       - name: Доступность сайтов с серверов GitHub
         run: |
+          set +e
           for u in \
             https://searchplatform.rospatent.gov.ru/ \
             https://searchplatform.rospatent.gov.ru/trademarks \
@@ -36,11 +37,11 @@ jobs:
             "https://bo.nalog.ru/advanced-search/organizations/search?query=7707083893&page=0" \
             https://rmsp.nalog.ru/ \
             https://www.nalog.gov.ru/opendata/ ; do
-            code=$(curl -s -o /tmp/p -w "%{http_code}" -m 30 -A "Mozilla/5.0" "$u"); echo "$code  $(wc -c </tmp/p) байт  $u"
+            code=$(curl -sL -o /tmp/p -w "%{http_code} %{url_effective}" -m 30 -A "Mozilla/5.0" "$u"); echo "$code  $(wc -c </tmp/p) байт  $u"
           done
           echo "--- адреса API в скриптах платформы Роспатента ---"
           curl -s -m 30 -A "Mozilla/5.0" https://searchplatform.rospatent.gov.ru/trademarks -o /tmp/tm.html
           for js in $(grep -oE 'src="[^"]+\.js"' /tmp/tm.html | cut -d'"' -f2); do
             case "$js" in http*) u="$js";; *) u="https://searchplatform.rospatent.gov.ru$js";; esac
-            curl -s -m 30 -A "Mozilla/5.0" "$u" | grep -oE '"/?(api|tm|trademark|search)[a-zA-Z0-9_/.-]{2,80}"' | sort -u | head -60
+            echo "скрипт: $u"; curl -s -m 30 -A "Mozilla/5.0" "$u" | grep -oE '"/?(api|tm|trademark|search)[a-zA-Z0-9_/.-]{2,80}"' | sort -u | head -60
           done
