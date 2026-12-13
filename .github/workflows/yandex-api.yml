@@ -1,11 +1,11 @@
 name: Поиск сайтов через Yandex Search API (ночью)
-# Бесплатно 1000 запросов в месяц только ночью по Москве (00:00–07:59 = 21:00–04:59 UTC).
+# Ночью по Москве (00:00–07:59 = 21:00–04:59 UTC) запросы дешевле: 360 ₽ за 1000. Оплата — из гранта.
 on:
   workflow_dispatch:
     inputs:
       limit:
-        description: "Сколько компаний (≤ 950 — в пределах бесплатного лимита)"
-        default: "950"
+        description: "Сколько компаний (1000 запросов ≈ 360 ₽ ночью, из гранта)"
+        default: "1000"
       order:
         description: "headcount (сначала крупные) или inn (вперемешку)"
         default: "headcount"
@@ -37,7 +37,7 @@ jobs:
           SUPABASE_URL: https://llhgagharnhyylbrcxwm.supabase.co
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           YANDEX_SEARCH_KEY: ${{ secrets.YANDEX_SEARCH_KEY }}
-          YANDEX_FOLDER_ID: ${{ secrets.YANDEX_FOLDER_ID || 'b1g531ekbb6l62per45m' }}
+          YANDEX_FOLDER_ID: ${{ secrets.YANDEX_FOLDER_ID || 'b1grggnbpskolorfojv4' }}
           LIMIT: ${{ inputs.limit }}
           ORDER: ${{ inputs.order }}
           NAME: ${{ steps.n.outputs.name }}
