@@ -16,10 +16,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // справочники и площадки — не сайты компаний
 const SKIP = /(yandex|ya\.ru|rusprofile|list-org|checko|zachestnyibiznes|sbis|saby|kontur|focus|audit-it|e-ecolog|vbankcenter|spark-interfax|ofdata|egrul|nalog|gosuslugi|tadviser|hh\.ru|superjob|habr|vk\.com|t\.me|youtube|wiki|2gis|google|bing|avito|zoon|yell|orgpage|spravker|cataloxy|rbc\.ru|github|linkedin|facebook|instagram|ok\.ru|dzen|pikabu|reestr|digital\.gov|torgi|zakupki|b2b-center|tender|bankrot|fedresurs|arbitr|sudact|tochka|sravni|b2b\.house|klerk|credinform|vbr\.ru|companium|1prime|datanewton|banki\.ru|skrin|reputation\.ru|licexpert|otc\.ru|prima-inform|star-pro|bik-info|innproverka|statinfo|vsekompanii|kartoteka|synapsenet|prozrachno|moe-delo|tinkoff|tbank|sberbank|alfabank|vtb|rosstat|clearspending|testfirm|kompass|rejting|contact-vc|ogrn|egrul|rekvizit|kompanii|spravk|firmy|orgs|companies|sbis|checkperson|nalogia|msp\.ru|vypiska)/i;
 
+const RAW = {};
 async function search(inn) {
   const body = {
     query: { searchType: "SEARCH_TYPE_RU", queryText: `ИНН ${inn}`, familyMode: "FAMILY_MODE_NONE", fixTypoMode: "FIX_TYPO_MODE_OFF" },
-    groupSpec: { groupMode: "GROUP_MODE_FLAT", groupsOnPage: "50", docsInGroup: "1" },
+    groupSpec: { groupMode: "GROUP_MODE_FLAT", groupsOnPage: "100", docsInGroup: "1" },
     region: "225", l10N: "LOCALIZATION_RU", folderId: FOLDER, responseFormat: "FORMAT_XML",
   };
   for (let a = 0; a < 3; a++) {
@@ -30,10 +31,23 @@ async function search(inn) {
     const j = await r.json();
     if (!r.ok) throw new Error(`${r.status} ${JSON.stringify(j).slice(0, 200)}`);
     const xml = Buffer.from(j.rawData ?? "", "base64").toString("utf8");
-    const hosts = [];
-    for (const m of xml.matchAll(/<url>([^<]+)<\/url>/g)) {
-      try { const h = new URL(m[1]).host.replace(/^www\./, ""); if (!SKIP.test(h) && !hosts.includes(h)) hosts.push(h); } catch {}
+    const strip = (t) => (t ?? "").replace(/<[^>]+>/g, "").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+    // все результаты выдачи — сохраняем целиком (адрес, заголовок, фрагмент, дата): пригодятся для блоков «цифрового PR-капитала»
+    const docs = [];
+    for (const d of xml.matchAll(/<doc\b[\s\S]*?<\/doc>/g)) {
+      const x = d[0];
+      const url = x.match(/<url>([^<]+)<\/url>/)?.[1];
+      if (!url) continue;
+      docs.push({ url, title: strip(x.match(/<title>([\s\S]*?)<\/title>/)?.[1]).slice(0, 200),
+        passage: strip(x.match(/<passage>([\s\S]*?)<\/passage>/)?.[1]).slice(0, 300),
+        modtime: x.match(/<modtime>([^<]+)<\/modtime>/)?.[1] ?? null });
     }
+    const found = Number(xml.match(/<found priority="all">(\d+)<\/found>/)?.[1] ?? xml.match(/<found[^>]*>(\d+)<\/found>/)?.[1] ?? 0);
+    const hosts = [];
+    for (const d of docs) {
+      try { const h = new URL(d.url).host.replace(/^www\./, ""); if (!SKIP.test(h) && !hosts.includes(h)) hosts.push(h); } catch {}
+    }
+    RAW[inn] = { query: `ИНН ${inn}`, found, docs };
     return hosts.slice(0, 6);
   }
   throw new Error("нет ответа после 3 попыток");
@@ -68,6 +82,10 @@ for (const r of list) {
   await sleep(250);
 }
 await saveUsage();
+// полная выдача — в закрытое хранилище (в журнал не выводим)
+{ const { gzipSync } = await import("node:zlib");
+  const { error: e2 } = await db.storage.from("candidate-logos").upload(`_yandex/raw/${NAME}.json.gz`, gzipSync(JSON.stringify(RAW)), { upsert: true, contentType: "application/gzip" });
+  if (e2) console.log("полная выдача не сохранилась: " + e2.message); else console.log(`Полная выдача сохранена: _yandex/raw/${NAME}.json.gz (${Object.keys(RAW).length} запросов)`); }
 const { error } = await db.storage.from("candidate-logos").upload(`_yandex/${NAME}.json`, JSON.stringify(out), { upsert: true, contentType: "application/json" });
 if (error) throw error;
 // отметка «искали через API», чтобы не тратить запросы повторно
