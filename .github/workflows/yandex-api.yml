@@ -1,9 +1,10 @@
 name: Поиск сайтов через Yandex Search API (ночью)
 # Ночью по Москве (00:00–07:59 = 21:00–04:59 UTC) запросы дешевле: 360 ₽ за 1000. Оплата — из гранта.
 on:
-  # пробный запуск сам: 21:15 UTC 13 декабря = 00:15 по Москве = 02:15 по Екатеринбургу
+  # ночь на 15 декабря: три попытки (00:07, 01:07, 02:07 по Москве) — GitHub иногда пропускает запуск по расписанию.
+  # Выполняется только первая сработавшая: остальные видят успешный запуск за сегодня и ничего не делают.
   schedule:
-    - cron: "15 21 13 12 *"
+    - cron: "7 21,22,23 14 12 *"
   workflow_dispatch:
     inputs:
       limit:
@@ -12,28 +13,50 @@ on:
       order:
         description: "headcount (сначала крупные) или inn (вперемешку)"
         default: "headcount"
+      query:
+        description: "inn — запрос «ИНН …» (ещё не искали); name — «название официальный сайт» (по ИНН уже искали, не нашли)"
+        default: "inn"
 concurrency:
   group: find-sites
   cancel-in-progress: false
 jobs:
   search:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     timeout-minutes: 120
     outputs:
       name: ${{ steps.n.outputs.name }}
+      skip: ${{ steps.guard.outputs.skip }}
     defaults:
       run:
         working-directory: scripts/collector
     steps:
       - uses: actions/checkout@v4
+      - name: Не запускать повторно по расписанию (если сегодня уже был успешный ночной запуск)
+        id: guard
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          today=$(date -u +%Y-%m-%d)
+          # расписание действует только в эту ночь: в другие дни (в том числе через год) — ничего не делаем
+          if [ "$today" != "2026-12-14" ]; then echo "Не та дата ($today) — пропускаем."; echo "skip=1" >> "$GITHUB_OUTPUT"; exit 0; fi
+          n=$(gh api "repos/${{ github.repository }}/actions/workflows/yandex-api.yml/runs?event=schedule&per_page=20" --jq "[.workflow_runs[] | select(.created_at | startswith(\"$today\")) | select(.id != ${{ github.run_id }}) | select(.conclusion == \"success\" or .status == \"in_progress\" or .status == \"queued\")] | length")
+          echo "Других ночных запусков сегодня: $n"
+          if [ "$n" -gt 0 ]; then echo "Уже был — пропускаем."; echo "skip=1" >> "$GITHUB_OUTPUT"; fi
       - name: Проверка времени (только ночь по Москве)
+        if: steps.guard.outputs.skip != '1'
         run: |
           h=$(TZ=Europe/Moscow date +%H); echo "Москва: $h ч"
           if [ "$h" -ge 8 ]; then echo "Сейчас не ночь по Москве — запросы дороже, запуск остановлен."; exit 1; fi
-      - uses: actions/setup-node@v4
+      - if: steps.guard.outputs.skip != '1'
+        uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm install --no-audit --no-fund @supabase/supabase-js
+      - if: steps.guard.outputs.skip != '1'
+        run: npm install --no-audit --no-fund @supabase/supabase-js
       - id: n
         run: echo "name=api-$(date -u +%Y%m%d-%H%M)" >> "$GITHUB_OUTPUT"
       - env:
@@ -44,9 +67,12 @@ jobs:
           LIMIT: ${{ inputs.limit || '1000' }}
           ORDER: ${{ inputs.order || 'headcount' }}
           NAME: ${{ steps.n.outputs.name }}
+          QUERY: ${{ inputs.query || 'name' }}
+        if: steps.guard.outputs.skip != '1'
         run: node yandex-api.mjs
   verify:
     needs: search
+    if: needs.search.outputs.skip != '1'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     strategy:
@@ -75,7 +101,7 @@ jobs:
   # После проверки ИНН — сразу логотипы и коды Минцифры с новых сайтов (бесплатно, на серверах GitHub; запросов к Яндексу нет)
   next:
     needs: [search, verify]
-    if: always() && needs.search.result == 'success'
+    if: always() && needs.search.result == 'success' && needs.search.outputs.skip != '1'
     runs-on: ubuntu-latest
     permissions:
       actions: write

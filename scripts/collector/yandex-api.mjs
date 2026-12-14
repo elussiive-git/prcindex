@@ -8,6 +8,10 @@ import { createClient } from "@supabase/supabase-js";
 const env = (k, d) => process.env[k] ?? d;
 const LIMIT = Number(env("LIMIT", "950"));
 const ORDER = env("ORDER", "headcount");
+const QUERY = env("QUERY", "inn"); // inn | name
+const MARK = QUERY === "name" ? "yandex_api_name" : "yandex_api";
+// название без правовой формы и кавычек: ООО "РОМАШКА СОФТ" → РОМАШКА СОФТ
+const cleanName = (n) => (n || "").replace(/^(общество с ограниченной ответственностью|акционерное общество|публичное акционерное общество|непубличное акционерное общество|закрытое акционерное общество|автономная некоммерческая организация|ооо|ао|пао|зао|нао|ано)\s+/i, "").replace(/[«»"“”„]/g, "").replace(/\s+/g, " ").trim();
 const NAME = env("NAME", `api-${new Date().toISOString().slice(0, 10)}`);
 const KEY = env("YANDEX_SEARCH_KEY"), FOLDER = env("YANDEX_FOLDER_ID");
 const db = createClient(env("SUPABASE_URL"), env("SUPABASE_SECRET_KEY"), { auth: { persistSession: false } });
@@ -17,9 +21,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SKIP = /(yandex|ya\.ru|rusprofile|list-org|checko|zachestnyibiznes|sbis|saby|kontur|focus|audit-it|e-ecolog|vbankcenter|spark-interfax|ofdata|egrul|nalog|gosuslugi|tadviser|hh\.ru|superjob|habr|vk\.com|t\.me|youtube|wiki|2gis|google|bing|avito|zoon|yell|orgpage|spravker|cataloxy|rbc\.ru|github|linkedin|facebook|instagram|ok\.ru|dzen|pikabu|reestr|digital\.gov|torgi|zakupki|b2b-center|tender|bankrot|fedresurs|arbitr|sudact|tochka|sravni|b2b\.house|klerk|credinform|vbr\.ru|companium|1prime|datanewton|banki\.ru|skrin|reputation\.ru|licexpert|otc\.ru|prima-inform|star-pro|bik-info|innproverka|statinfo|vsekompanii|kartoteka|synapsenet|prozrachno|moe-delo|tinkoff|tbank|sberbank|alfabank|vtb|rosstat|clearspending|testfirm|kompass|rejting|contact-vc|ogrn|egrul|rekvizit|kompanii|spravk|firmy|orgs|companies|sbis|checkperson|nalogia|msp\.ru|vypiska)/i;
 
 const RAW = {};
-async function search(inn) {
+async function search(inn, name) {
   const body = {
-    query: { searchType: "SEARCH_TYPE_RU", queryText: `ИНН ${inn}`, familyMode: "FAMILY_MODE_NONE", fixTypoMode: "FIX_TYPO_MODE_OFF" },
+    query: { searchType: "SEARCH_TYPE_RU", queryText: QUERY === "name" ? `${cleanName(name)} официальный сайт` : `ИНН ${inn}`, familyMode: "FAMILY_MODE_NONE", fixTypoMode: "FIX_TYPO_MODE_OFF" },
     groupSpec: { groupMode: "GROUP_MODE_FLAT", groupsOnPage: "100", docsInGroup: "1" },
     region: "225", l10N: "LOCALIZATION_RU", folderId: FOLDER, responseFormat: "FORMAT_XML",
   };
@@ -47,7 +51,7 @@ async function search(inn) {
     for (const d of docs) {
       try { const h = new URL(d.url).host.replace(/^www\./, ""); if (!SKIP.test(h) && !hosts.includes(h)) hosts.push(h); } catch {}
     }
-    RAW[inn] = { query: `ИНН ${inn}`, found, docs };
+    RAW[inn] = { query: QUERY === "name" ? `${cleanName(name)} официальный сайт` : `ИНН ${inn}`, found, docs };
     return hosts.slice(0, 6);
   }
   throw new Error("нет ответа после 3 попыток");
@@ -55,11 +59,12 @@ async function search(inn) {
 
 const rows = [];
 for (let from = 0; rows.length < LIMIT; from += 1000) {
-  const { data, error } = await db.from("registry_companies").select("inn,collect_log").is("website", null)
+  const { data, error } = await db.from("registry_companies").select("inn,name,collect_log").is("website", null)
     .order(ORDER === "headcount" ? "headcount" : "inn", { ascending: ORDER !== "headcount", nullsFirst: false }).order("inn").range(from, from + 999);
   if (error) throw error;
   // уже искали через API — пропускаем
-  rows.push(...data.filter((r) => !r.collect_log?.yandex_api));
+  // inn: ещё не искали через API; name: по ИНН уже искали и не нашли, по названию ещё не искали
+  rows.push(...data.filter((r) => QUERY === "name" ? (r.collect_log?.yandex_api && !r.collect_log?.yandex_api_name && cleanName(r.name).length >= 3) : !r.collect_log?.yandex_api));
   if (data.length < 1000) break;
 }
 // ЖЁСТКИЙ ПОТОЛОК: всего не больше CAP запросов за всё время (грант 4 000 ₽, ночью 360 ₽ за 1000 → 10 000 ≈ 3 600 ₽).
@@ -73,11 +78,11 @@ const list = rows.slice(0, Math.min(LIMIT, allowed));
 if (!list.length) { console.log("Потолок достигнут — запросов не делаем."); process.exit(0); }
 let spent = 0;
 const saveUsage = async () => db.storage.from("candidate-logos").upload("_yandex/_usage.json", JSON.stringify({ total: used + spent, at: new Date().toISOString() }), { upsert: true, contentType: "application/json" });
-console.log(`Запросов к Search API: ${list.length}`);
+console.log(`Запрос: ${QUERY === "name" ? "по названию" : "по ИНН"}. Запросов к Search API: ${list.length}`);
 const out = {}; let ok = 0, withHosts = 0, errors = 0, lastErr = "";
 for (const r of list) {
   spent++;
-  try { const h = await search(r.inn); out[r.inn] = h; ok++; if (h.length) withHosts++; }
+  try { const h = await search(r.inn, r.name); out[r.inn] = h; ok++; if (h.length) withHosts++; }
   catch (e) { errors++; lastErr = String(e.message ?? e); if (errors >= 5 && ok === 0) break; }
   await sleep(250);
 }
@@ -91,7 +96,7 @@ if (error) throw error;
 // отметка «искали через API», чтобы не тратить запросы повторно
 for (const inn of Object.keys(out)) {
   const row = list.find((x) => x.inn === inn);
-  await db.from("registry_companies").update({ collect_log: { ...(row.collect_log ?? {}), yandex_api: { at: new Date().toISOString(), file: NAME, hosts: out[inn].length } } }).eq("inn", inn);
+  await db.from("registry_companies").update({ collect_log: { ...(row.collect_log ?? {}), [MARK]: { at: new Date().toISOString(), file: NAME, hosts: out[inn].length } } }).eq("inn", inn);
 }
 console.log(`Итог: ответов ${ok}, с адресами-кандидатами ${withHosts}, ошибок ${errors}${lastErr ? ` (последняя: ${lastErr.slice(0, 200)})` : ""}. Файл: _yandex/${NAME}.json`);
 if (!ok) process.exit(1);
