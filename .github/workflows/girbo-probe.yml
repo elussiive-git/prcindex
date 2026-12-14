@@ -1,0 +1,23 @@
+name: Проверка ГИР БО (выручка и прибыль по годам) — только чтение
+on: workflow_dispatch
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          set +e
+          for inn in 7707083893 3904048795 1834049125; do
+            echo "=== $inn"
+            s=$(curl -sL -m 30 -A "Mozilla/5.0" -H "Accept: application/json" "https://bo.nalog.gov.ru/advanced-search/organizations/search?query=$inn&page=0")
+            echo "$s" | head -c 300; echo
+            id=$(echo "$s" | python3 -c "import sys,json; d=json.load(sys.stdin); print((d.get('content') or [{}])[0].get('id',''))" 2>/dev/null)
+            echo "id=$id"
+            [ -n "$id" ] && curl -sL -m 30 -A "Mozilla/5.0" -H "Accept: application/json" "https://bo.nalog.gov.ru/nbo/organizations/$id/bfo/" | python3 -c "
+          import sys,json
+          d=json.load(sys.stdin)
+          for r in d[:6]:
+              fr=(r.get('typeCorrections') or [{}])[0].get('correction',{}).get('financialResult') or {}
+              print(r.get('period'), 'выручка 2110:', fr.get('current2110'), 'чистая прибыль 2400:', fr.get('current2400'))
+          " 2>&1 | head -8
+            sleep 2
+          done
