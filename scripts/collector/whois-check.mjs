@@ -35,7 +35,10 @@ function skeleton(name) {
 function sameOrg(company, org) {
   const a = skeleton(company), b = skeleton(org);
   if (a.length < 3 || b.length < 3) return false;
-  return a === b || (Math.min(a.length, b.length) >= 4 && (a.includes(b) || b.includes(a)));
+  if (a === b) return true;
+  // частичное совпадение — только для длинных названий и если короткое покрывает не меньше 75% длинного
+  const [s1, l1] = a.length < b.length ? [a, b] : [b, a];
+  return s1.length >= 6 && s1.length / l1.length >= 0.75 && l1.includes(s1);
 }
 
 const rows = [];
