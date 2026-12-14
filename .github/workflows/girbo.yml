@@ -1,0 +1,34 @@
+name: Бухотчётность из ГИР БО (выручка, прибыль по годам)
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "missing — только ещё не проверенные; all — все заново"
+        default: missing
+      limit:
+        description: "Сколько компаний на каждую часть (пусто = все)"
+        default: ""
+concurrency:
+  group: girbo
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    defaults:
+      run:
+        working-directory: scripts/collector
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          SUPABASE_URL: https://llhgagharnhyylbrcxwm.supabase.co
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: 4
+          MODE: ${{ inputs.mode }}
+          LIMIT: ${{ inputs.limit }}
+        run: python3 girbo.py
