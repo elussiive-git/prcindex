@@ -37,3 +37,8 @@ drop policy if exists fns_active_read on public.company_fns;
 drop policy if exists fns_owner_write on public.company_fns;
 create policy fns_active_read on public.company_fns for select using (active_profile());
 create policy fns_owner_write on public.company_fns for all using (is_owner()) with check (is_owner());
+-- отдельные налоги для сравнения компаний на разных режимах
+alter table public.company_fns
+  add column if not exists usn_tax numeric,      -- налог при УСН
+  add column if not exists vat numeric,          -- НДС
+  add column if not exists result_tax numeric;   -- налог с результата: налог на прибыль или налог при УСН (что платит компания)
