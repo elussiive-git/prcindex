@@ -67,9 +67,9 @@ for (let from = 0; rows.length < LIMIT; from += 1000) {
   rows.push(...data.filter((r) => QUERY === "name" ? (r.collect_log?.yandex_api && !r.collect_log?.yandex_api_name && cleanName(r.name).length >= 3) : !r.collect_log?.yandex_api));
   if (data.length < 1000) break;
 }
-// ЖЁСТКИЙ ПОТОЛОК: всего не больше CAP запросов за всё время (грант 4 000 ₽, ночью 360 ₽ за 1000 → 10 000 ≈ 3 600 ₽).
+// ЖЁСТКИЙ ПОТОЛОК: всего не больше CAP запросов за всё время (грант 4 000 ₽, ночью 360 ₽ за 1000 → 5 000 ≈ 1 800 ₽, остальное — резерв).
 // Счётчик хранится в candidate-logos/_yandex/_usage.json; при достижении потолка скрипт ничего не запрашивает.
-const CAP = 10000;
+const CAP = 5000; // решение владельца 17.12: оставить резерв гранта ~2 200 ₽
 let used = 0;
 { const { data } = await db.storage.from("candidate-logos").download("_yandex/_usage.json"); if (data) used = JSON.parse(await data.text()).total ?? 0; }
 const allowed = Math.max(0, CAP - used);
